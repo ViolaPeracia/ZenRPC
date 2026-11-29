@@ -6,8 +6,11 @@
 pub mod config;
 pub mod detector;
 pub mod engine;
+pub mod gui;
 pub mod mappings;
+pub mod platform;
 pub mod rpc;
+pub mod tray;
 
 /// Embedded single source of truth for built-in application recognition rules.
 pub const DEFAULT_MAPPINGS_JSON: &str = include_str!("../data/default_mappings.json");
