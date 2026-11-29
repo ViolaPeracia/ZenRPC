@@ -1,143 +1,84 @@
-# Developer Guide — ZenRPC
+# Developer Guide — ZenRPC (`v1.0.0-rust`)
 
-A practical, lightweight reference for developing, testing, and extending **ZenRPC**.
+A concise reference for building, testing, and extending ZenRPC in Rust.
 
 ---
 
-## 1. Codebase Architecture
+## 1. Prerequisites
 
-The project follows a modular, single-responsibility architecture without heavy frameworks or unnecessary abstractions:
+- **Rust stable toolchain** (`rustup` — `rust-toolchain.toml` pins `stable` with `rustfmt` and `clippy`).
+- **Windows 10 / 11 x64** with MSVC build tools + Windows SDK (for native Win32 builds and `.ico` resource compilation via `build.rs`).
 
-```text
-ZenRPC/
-├── app/
-│   ├── __init__.py
-│   ├── config.py           # Configuration loading, validation, and defaults
-│   ├── detector.py         # Active-window & process detection (Win32 & X11)
-│   └── presence.py         # RPC lifecycle, timer logic, lock mode, and loop
-├── tests/
-│   ├── conftest.py         # In-memory MockRPC fixture (offline testing)
-│   ├── test_config.py      # Configuration tests (merging, clamping, paths)
-│   ├── test_detector.py    # Offline Windows Win32 detector tests (mocked APIs)
-│   └── test_presence.py    # Presence payload, UTF-8 safety, and timer tests
-├── docs/
-│   ├── ROADMAP.md          # Living roadmap with milestone & issue checkboxes
-│   └── DEVELOPMENT.md      # Developer guide and technical reference
-├── main.py                 # Application entry point & pystray system tray loop
-├── config.example.json     # Clean configuration template with 28 default rules
-├── requirements.txt        # Shared dependencies (pypresence, pystray, Pillow, psutil, pywin32)
-└── pytest.ini              # Test runner configuration
-```
+Verify your toolchain:
 
-### Core Execution Flow
-
-```text
-[main.py] -> starts PresenceEngine in background daemon thread
-          -> enters pystray event loop on main thread (required for OS tray)
-
-[PresenceEngine._loop()]
-    │
-    ├── Check RPC connection -> connect() / retry with backoff
-    │
-    └── update_once()
-            │
-            ├── Check Lock Mode -> use locked app if active
-            │
-            ├── Call detector_fn() -> get (process_name, window_title)
-            │
-            ├── Idle check -> clear presence if no window is active
-            │
-            ├── Timer logic -> reset start_ts if process changes;
-            │                  preserve start_ts if title changes within same process
-            │
-            ├── Dedup check -> skip update if (proc, title, locked) == last_state
-            │
-            └── rpc.update() -> sanitize strings (truncate_utf8 <= 128 bytes)
+```powershell
+rustc --version
+cargo --version
+cargo clippy --version
 ```
 
 ---
 
-## 2. Local Setup & Testing
+## 2. Daily Commands
 
-### Python Environment
+```powershell
+# Format check
+cargo fmt --all -- --check
 
-1. Create and activate a virtual environment:
-   ```bash
-   python -m venv .venv
-   # Windows:
-   .venv\Scripts\activate
-   # Linux:
-   source .venv/bin/activate
+# Strict lint gate (matches CI)
+cargo clippy --all-targets -- -D warnings
+
+# Run all 70 offline tests (no Discord or display required)
+cargo test --all-targets
+
+# Run debug build
+cargo run
+
+# Build optimized standalone release binary (target/release/zenrpc.exe)
+cargo build --release
+```
+
+---
+
+## 3. Branching & Release Workflow
+
+- `main`: Stable released baseline (currently Python `v0.2.1` until `R4` cutover).
+- `legacy/python` (and tag `v0.2.1-python`): Archived read-only backup of the Python implementation.
+- `v1-rust`: Active Rust migration branch (`R0`–`R4`). Merged into `main` and tagged `v1.0.0-rust` once PR `#32` is approved.
+
+---
+
+## 4. App Logo & Embedded Windows Icon (`assets/logo/`)
+
+- `assets/logo/zenrpc-icon.svg`: Vector source of the ZenRPC brand mark.
+- `assets/logo/zenrpc-icon.png`: 512×512 RGBA raster embedded via `include_bytes!` for the window/taskbar icon (`src/gui/theme.rs`) and First Run card (`src/gui/icons.rs`).
+- `assets/logo/zenrpc.ico`: Multi-size Windows icon (`16`–`256px`) embedded into `zenrpc.exe` by `build.rs` (`winresource`).
+
+Whenever updating `assets/logo/zenrpc-icon.svg`, regenerate `zenrpc-icon.png` and `zenrpc.ico` and run `cargo test --all-targets` + `cargo build --release`.
+
+---
+
+## 5. Adding a Built-In Application Mapping
+
+1. Edit `data/default_mappings.json` (single source of truth embedded at compile time):
+   ```json
+   "my_app.exe": {
+     "name": "My App",
+     "icon": "myapp",
+     "detail": "Working"
+   }
    ```
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
+2. Place a 512×512 RGBA PNG at `assets/art_assets/myapp.png` and document its source/license in `assets/art_assets/SOURCES.md`.
+3. Update the rule/icon count assertions in `src/lib.rs`, `tests/mappings_tests.rs`, and `tests/gui_tests.rs`, then verify:
+   ```powershell
+   cargo test --all-targets
    ```
 
-### Running Unit Tests
-
-The test suite runs **100% offline** without requiring a running Discord instance or an interactive desktop session:
-
-```bash
-pytest
-```
-
-Tests use an in-memory `MockRPC` class defined in `tests/conftest.py` that records presence payloads and simulates connection failures.
-
 ---
 
-## 3. Adding Application Mappings
+## 6. Testing & Review Standards
 
-### Built-in Mappings
-
-Built-in mappings are defined in `DEFAULT_CONFIG` inside `app/config.py`. Each entry supports:
-
-```python
-"process_name.exe": {
-    "name": "Display Name",       # App name shown in Discord tooltip
-    "icon": "asset_key",          # Large image key from Discord Developer Portal
-    "detail": "Activity text"     # Custom details text (e.g. "Editing code")
-}
-```
-
-### Matching Semantics
-
-The presence builder (`PresenceEngine._build_presence`) resolves process names using the following priority order:
-
-1. **Exact match:** `mappings.get(proc_name)`
-2. **Clean match:** `mappings.get(clean_proc)` (stripping `.exe`)
-3. **Lowercase exact:** `mappings.get(proc_name.lower())`
-4. **Lowercase clean:** `mappings.get(clean_proc.lower())`
-5. **Case-insensitive search:** Iterating user mappings to match case variations.
-6. **Fallback:** If no mapping matches, displays `Using <clean_proc>` with active window title and no icon.
-
----
-
-## 4. Platform Implementation Notes
-
-### Windows (Win32 + psutil)
-- **Active Window:** `win32gui.GetForegroundWindow()` retrieves the focused HWND.
-- **Process ID:** `win32process.GetWindowThreadProcessId(hwnd)` extracts the thread PID.
-- **Process Name:** `psutil.Process(pid).name()` safely resolves the executable name.
-- **Silent Launch:** `main.py` hides the console window via `ctypes.windll.user32.ShowWindow(hwnd, 0)` when launched outside an interactive terminal. `run.bat` uses `pythonw.exe`.
-
-### Linux (X11 / XWayland)
-- **Active Window & PID:** `xdotool getactivewindow` and `xdotool getwindowpid` run with strict 2-second subprocess timeouts to prevent hanging.
-- **Binary Detection:** Process names are parsed directly from `/proc/<pid>/cmdline` to bypass the 15-character truncation limit of `/proc/<pid>/comm`.
-- **Wayland Policy:** Due to Wayland security restrictions on querying other clients, pure Wayland sessions gracefully degrade to an idle state (`None, None`) rather than crashing.
-
----
-
-## 5. Development Workflow & Task Tracking
-
-All active and planned tasks are tracked via GitHub Milestones and mirrored in `docs/ROADMAP.md`:
-
-- **Completed Milestones:** `M1`, `M2`, `M2.5`, `M2.6-W`, `M2.7-W`, `M3-L` (Issues #1–#14 closed)
-- **Active Milestone:** `M-GUI — Lightweight Desktop GUI Dashboard` (Issue #20)
-- **Deferred Milestone:** `M4 — Optional Cross-Platform Features` (Issues #15–#18)
-
-When implementing changes:
-1. Always run `pytest` before and after modifying code (all 71 offline tests must pass).
-2. Keep platform-specific code strictly inside `app/detector.py`.
-3. Preserve all existing process rules and Discord asset keys.
-4. Check off completed items in `docs/ROADMAP.md`.
+- Write offline unit/integration tests for core logic (`src/config.rs`, `src/mappings.rs`, `src/engine.rs`, `src/platform.rs`, `src/gui/*`) using `MockRpc` and `MockDetector`.
+- Keep `unsafe` blocks strictly inside Win32 FFI helpers (`src/detector/windows.rs`, `src/platform.rs`) with explicit `// SAFETY:` comments and RAII handle cleanup.
+- Follow the UI anti-slop rules in [AGENTS.md](../AGENTS.md) when modifying `src/gui/*`.
+- Never commit `config.json`, personal Discord Client IDs, or local `icons/` test files.

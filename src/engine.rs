@@ -1,0 +1,691 @@
+//! Single-owner actor presence engine, commands, immutable snapshots, and UTF-8 helpers.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
+
+use crate::config::{AppConfig, load_config};
+use crate::detector::WindowDetector;
+use crate::mappings::{MappingCatalog, ResolvedApp};
+use crate::rpc::{ActivityPayload, DISCORD_MAX_FIELD_BYTES, RpcClient, sanitize_discord_field};
+
+/// High-level connection and runtime status reported by the presence engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectionStatus {
+    #[default]
+    Disconnected,
+    Unconfigured,
+    Connected,
+    Reconnecting,
+    Paused,
+}
+
+/// Commands delivered from the GUI, system tray, or signal handlers to the engine actor.
+#[derive(Debug, Clone)]
+pub enum EngineCommand {
+    ToggleRpc,
+    ToggleLock,
+    ReloadConfig,
+    ApplyConfig(AppConfig),
+    Shutdown,
+}
+
+/// Immutable state snapshot published by the presence engine for GUI and tray readers.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EngineSnapshot {
+    pub status: ConnectionStatus,
+    pub rpc_enabled: bool,
+    pub locked: bool,
+    pub connected: bool,
+    pub current_process: Option<String>,
+    pub app_name: Option<String>,
+    pub detail: Option<String>,
+    pub window_title: Option<String>,
+    pub icon_key: Option<String>,
+    pub is_custom_mapping: bool,
+    pub session_start_unix: Option<i64>,
+    pub last_error: Option<String>,
+    pub config_version: u64,
+    pub reload_seq: u64,
+    pub last_reload_error: Option<String>,
+}
+
+/// Thread-safe handle used by GUI and tray code to communicate with the engine actor.
+#[derive(Clone)]
+pub struct EngineHandle {
+    pub cmd_tx: Sender<EngineCommand>,
+    pub snapshot: Arc<RwLock<EngineSnapshot>>,
+}
+
+impl EngineHandle {
+    /// Sends a command to the engine actor.
+    pub fn send(
+        &self,
+        cmd: EngineCommand,
+    ) -> Result<(), crossbeam_channel::SendError<EngineCommand>> {
+        self.cmd_tx.send(cmd)
+    }
+
+    /// Reads a cloned copy of the latest engine snapshot without panicking on lock poisoning.
+    pub fn snapshot(&self) -> EngineSnapshot {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+/// Optional callback invoked when the engine publishes a changed [`EngineSnapshot`].
+pub type UpdateCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// Truncates `s` to at most `max_bytes` bytes without splitting a UTF-8 character boundary.
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone)]
+struct TrackedApp {
+    process_name: String,
+    title: String,
+    start_unix: i64,
+}
+
+/// Single-owner presence engine state machine.
+///
+/// Owns `Box<dyn WindowDetector>` and `Box<dyn RpcClient>` exclusively on one thread.
+pub struct PresenceEngine {
+    config: AppConfig,
+    config_path: PathBuf,
+    catalog: MappingCatalog,
+    detector: Box<dyn WindowDetector>,
+    rpc: Box<dyn RpcClient>,
+    on_update: Option<UpdateCallback>,
+    shared_snapshot: Arc<RwLock<EngineSnapshot>>,
+    last_published: EngineSnapshot,
+    status: ConnectionStatus,
+    rpc_enabled: bool,
+    locked: bool,
+    locked_target: Option<TrackedApp>,
+    last_non_self: Option<TrackedApp>,
+    current_app: Option<TrackedApp>,
+    current_resolved: Option<ResolvedApp>,
+    last_sent_payload: Option<ActivityPayload>,
+    last_rpc_push_unix: Option<i64>,
+    cleared_for_idle: bool,
+    logged_unconfigured: bool,
+    next_reconnect_unix: Option<i64>,
+    last_error: Option<String>,
+    config_version: u64,
+    reload_seq: u64,
+    last_reload_error: Option<String>,
+}
+
+/// Local foreground-window polling interval (seconds), decoupled from Discord's 15s IPC rate limit
+/// so the dashboard preview and session timer update responsively when switching applications.
+pub const LOCAL_POLL_INTERVAL_SECS: u64 = 2;
+
+impl PresenceEngine {
+    /// Creates a new engine instance owning `detector` and `rpc`.
+    pub fn new(
+        config: AppConfig,
+        config_path: PathBuf,
+        detector: Box<dyn WindowDetector>,
+        rpc: Box<dyn RpcClient>,
+        on_update: Option<UpdateCallback>,
+    ) -> Self {
+        let shared = Arc::new(RwLock::new(EngineSnapshot {
+            rpc_enabled: true,
+            ..EngineSnapshot::default()
+        }));
+        Self::new_with_shared_snapshot(config, config_path, detector, rpc, on_update, shared)
+    }
+
+    fn new_with_shared_snapshot(
+        config: AppConfig,
+        config_path: PathBuf,
+        detector: Box<dyn WindowDetector>,
+        rpc: Box<dyn RpcClient>,
+        on_update: Option<UpdateCallback>,
+        shared_snapshot: Arc<RwLock<EngineSnapshot>>,
+    ) -> Self {
+        let config = config.normalized();
+        let catalog = MappingCatalog::new(&config.custom_mappings);
+        let initial = EngineSnapshot {
+            rpc_enabled: true,
+            ..EngineSnapshot::default()
+        };
+        if let Ok(mut guard) = shared_snapshot.write() {
+            *guard = initial.clone();
+        }
+        Self {
+            config,
+            config_path,
+            catalog,
+            detector,
+            rpc,
+            on_update,
+            shared_snapshot,
+            last_published: initial,
+            status: ConnectionStatus::Disconnected,
+            rpc_enabled: true,
+            locked: false,
+            locked_target: None,
+            last_non_self: None,
+            current_app: None,
+            current_resolved: None,
+            last_sent_payload: None,
+            last_rpc_push_unix: None,
+            cleared_for_idle: false,
+            logged_unconfigured: false,
+            next_reconnect_unix: None,
+            last_error: None,
+            config_version: 0,
+            reload_seq: 0,
+            last_reload_error: None,
+        }
+    }
+
+    /// Returns a cloned copy of the latest engine snapshot.
+    pub fn snapshot(&self) -> EngineSnapshot {
+        self.shared_snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Executes one poll/sync cycle using the current wall-clock timestamp.
+    pub fn tick(&mut self) {
+        self.tick_at(unix_now());
+    }
+
+    /// Executes one poll/sync cycle at an explicit Unix timestamp (seconds).
+    pub fn tick_at(&mut self, now_unix: i64) {
+        let active_target = self.resolve_active_target(now_unix);
+        self.update_display_state(active_target);
+        self.sync_rpc(now_unix);
+        self.publish_snapshot();
+    }
+
+    /// Handles an [`EngineCommand`] using the current wall-clock timestamp.
+    ///
+    /// Returns `false` when the engine should shut down and exit its actor loop.
+    pub fn handle_command(&mut self, cmd: EngineCommand) -> bool {
+        self.handle_command_at(cmd, unix_now())
+    }
+
+    /// Handles an [`EngineCommand`] at an explicit Unix timestamp (seconds).
+    ///
+    /// Returns `false` when the engine should shut down and exit its actor loop.
+    pub fn handle_command_at(&mut self, cmd: EngineCommand, now_unix: i64) -> bool {
+        match cmd {
+            EngineCommand::ToggleRpc => {
+                if self.rpc_enabled {
+                    self.rpc_enabled = false;
+                    self.disconnect_and_clear();
+                    self.status = ConnectionStatus::Paused;
+                    self.last_error = None;
+                    self.publish_snapshot();
+                } else {
+                    self.rpc_enabled = true;
+                    self.next_reconnect_unix = None;
+                    self.last_sent_payload = None;
+                    self.tick_at(now_unix);
+                }
+                true
+            }
+            EngineCommand::ToggleLock => {
+                self.last_rpc_push_unix = None;
+                if self.locked {
+                    self.locked = false;
+                    self.locked_target = None;
+                    self.tick_at(now_unix);
+                } else {
+                    self.engage_lock(now_unix);
+                    let target = self.locked_target.clone();
+                    if target.is_some() {
+                        self.update_display_state(target);
+                        self.sync_rpc(now_unix);
+                        self.publish_snapshot();
+                    }
+                }
+                true
+            }
+            EngineCommand::ReloadConfig => {
+                self.reload_seq = self.reload_seq.saturating_add(1);
+                match load_config(&self.config_path) {
+                    Ok(new_cfg) => {
+                        self.last_reload_error = None;
+                        self.apply_config(new_cfg, now_unix);
+                    }
+                    Err(err) => {
+                        let err_msg = err.to_string();
+                        tracing::error!(
+                            path = %self.config_path.display(),
+                            error = %err_msg,
+                            "failed to reload config.json; keeping active configuration"
+                        );
+                        self.last_reload_error = Some(err_msg.clone());
+                        self.last_error = Some(err_msg);
+                        self.publish_snapshot();
+                    }
+                }
+                true
+            }
+            EngineCommand::ApplyConfig(new_cfg) => {
+                self.apply_config(new_cfg, now_unix);
+                true
+            }
+            EngineCommand::Shutdown => {
+                self.disconnect_and_clear();
+                self.status = ConnectionStatus::Disconnected;
+                self.publish_snapshot();
+                false
+            }
+        }
+    }
+
+    /// Computes how long the actor loop should wait before the next automatic tick.
+    ///
+    /// Local window detection polls every [`LOCAL_POLL_INTERVAL_SECS`] seconds while active so the
+    /// dashboard and session start timestamp stay accurate; outbound Discord `set_activity` calls
+    /// remain rate-limited to `config.update_interval` seconds inside `sync_rpc`.
+    pub fn next_poll_delay(&self, now_unix: i64) -> Duration {
+        let base = if self.rpc_enabled {
+            Duration::from_secs(LOCAL_POLL_INTERVAL_SECS.min(self.config.update_interval))
+        } else {
+            Duration::from_secs(self.config.update_interval)
+        };
+        if self.rpc_enabled
+            && self.config.has_usable_client_id()
+            && !self.rpc.is_connected()
+            && let Some(next_retry) = self.next_reconnect_unix
+        {
+            let remaining = next_retry.saturating_sub(now_unix).max(1) as u64;
+            return base.min(Duration::from_secs(remaining));
+        }
+        base
+    }
+
+    fn apply_config(&mut self, new_cfg: AppConfig, now_unix: i64) {
+        let new_cfg = new_cfg.normalized();
+        let client_id_changed = self.config.client_id != new_cfg.client_id;
+
+        self.config = new_cfg;
+        self.catalog = MappingCatalog::new(&self.config.custom_mappings);
+        self.config_version = self.config_version.saturating_add(1);
+        self.last_error = None;
+        self.last_sent_payload = None;
+        self.last_rpc_push_unix = None;
+
+        if client_id_changed {
+            self.logged_unconfigured = false;
+            self.next_reconnect_unix = None;
+            self.disconnect_and_clear();
+        }
+
+        self.tick_at(now_unix);
+    }
+
+    fn engage_lock(&mut self, now_unix: i64) {
+        let self_pid = std::process::id();
+        let target = match self.detector.active_window() {
+            Some(win) if win.pid != self_pid => {
+                let start_unix = self
+                    .current_app
+                    .as_ref()
+                    .filter(|cur| cur.process_name.eq_ignore_ascii_case(&win.process_name))
+                    .map(|cur| cur.start_unix)
+                    .unwrap_or(now_unix);
+                let tracked = TrackedApp {
+                    process_name: win.process_name,
+                    title: win.title,
+                    start_unix,
+                };
+                self.last_non_self = Some(tracked.clone());
+                Some(tracked)
+            }
+            _ => {
+                // Lock-to-self guard: never lock onto ZenRPC itself; fall back to last work app.
+                self.last_non_self.clone()
+            }
+        };
+
+        if let Some(tracked) = target {
+            self.locked = true;
+            self.locked_target = Some(tracked);
+        } else {
+            tracing::info!("lock skipped: no non-ZenRPC application has been tracked yet");
+        }
+    }
+
+    fn resolve_active_target(&mut self, now_unix: i64) -> Option<TrackedApp> {
+        if self.locked {
+            return self.locked_target.clone();
+        }
+
+        let self_pid = std::process::id();
+        match self.detector.active_window() {
+            Some(win) if win.pid == self_pid => {
+                // Keep showing the currently tracked non-ZenRPC app while ZenRPC is focused,
+                // without reviving a previously cleared idle app.
+                self.current_app.clone()
+            }
+            Some(win) => {
+                let start_unix = self
+                    .current_app
+                    .as_ref()
+                    .filter(|cur| cur.process_name.eq_ignore_ascii_case(&win.process_name))
+                    .map(|cur| cur.start_unix)
+                    .unwrap_or(now_unix);
+                let tracked = TrackedApp {
+                    process_name: win.process_name,
+                    title: win.title,
+                    start_unix,
+                };
+                self.last_non_self = Some(tracked.clone());
+                Some(tracked)
+            }
+            None => {
+                if self.config.clear_on_idle {
+                    None
+                } else {
+                    self.current_app.clone()
+                }
+            }
+        }
+    }
+
+    fn update_display_state(&mut self, target: Option<TrackedApp>) {
+        match target {
+            Some(app) => {
+                let resolved = self.catalog.resolve(&app.process_name);
+                self.current_app = Some(app);
+                self.current_resolved = Some(resolved);
+            }
+            None => {
+                self.current_app = None;
+                self.current_resolved = None;
+            }
+        }
+    }
+
+    fn sync_rpc(&mut self, now_unix: i64) {
+        if !self.rpc_enabled {
+            self.status = ConnectionStatus::Paused;
+            return;
+        }
+
+        if !self.config.has_usable_client_id() {
+            if self.rpc.is_connected() {
+                self.disconnect_and_clear();
+            }
+            self.status = ConnectionStatus::Unconfigured;
+            if !self.logged_unconfigured {
+                tracing::warn!(
+                    "Discord client_id is empty or placeholder; waiting for configuration"
+                );
+                self.logged_unconfigured = true;
+            }
+            return;
+        }
+
+        self.logged_unconfigured = false;
+
+        let reconnect_delay_i64 = i64::try_from(self.config.reconnect_delay).unwrap_or(i64::MAX);
+
+        if !self.rpc.is_connected() {
+            let max_allowed_retry = now_unix.saturating_add(reconnect_delay_i64);
+            if let Some(next_retry) = self.next_reconnect_unix
+                && next_retry > max_allowed_retry
+            {
+                // Clamp backward wall-clock jumps (e.g. NTP sync) so reconnects never stall.
+                self.next_reconnect_unix = Some(max_allowed_retry);
+            }
+
+            let ready = self.next_reconnect_unix.is_none_or(|t| now_unix >= t);
+            if !ready {
+                self.status = ConnectionStatus::Reconnecting;
+                return;
+            }
+
+            match self.rpc.connect(&self.config.client_id) {
+                Ok(()) => {
+                    self.status = ConnectionStatus::Connected;
+                    self.last_error = None;
+                    self.next_reconnect_unix = None;
+                    self.cleared_for_idle = false;
+                    self.last_sent_payload = None;
+                    self.last_rpc_push_unix = None;
+                    tracing::info!("connected to Discord IPC");
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    tracing::warn!(
+                        error = %msg,
+                        reconnect_delay = self.config.reconnect_delay,
+                        "Discord IPC connection failed; scheduling reconnect"
+                    );
+                    self.status = ConnectionStatus::Reconnecting;
+                    self.last_error = Some(msg);
+                    self.next_reconnect_unix = Some(now_unix.saturating_add(reconnect_delay_i64));
+                    return;
+                }
+            }
+        }
+
+        self.status = ConnectionStatus::Connected;
+
+        if let Some(payload) = self.build_activity_payload() {
+            self.cleared_for_idle = false;
+            if let Some(last_push) = self.last_rpc_push_unix
+                && last_push > now_unix
+            {
+                // Recover cleanly if the system wall clock jumps backward.
+                self.last_rpc_push_unix = None;
+            }
+            let min_push_gap = i64::try_from(self.config.update_interval).unwrap_or(i64::MAX);
+            let push_allowed = self
+                .last_rpc_push_unix
+                .is_none_or(|last| now_unix.saturating_sub(last) >= min_push_gap);
+
+            if push_allowed && self.last_sent_payload.as_ref() != Some(&payload) {
+                match self.rpc.set_activity(&payload) {
+                    Ok(()) => {
+                        self.last_sent_payload = Some(payload);
+                        self.last_rpc_push_unix = Some(now_unix);
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        tracing::warn!(error = %msg, "Discord IPC set_activity failed");
+                        self.rpc.close();
+                        self.status = ConnectionStatus::Reconnecting;
+                        self.last_error = Some(msg);
+                        self.last_sent_payload = None;
+                        self.last_rpc_push_unix = None;
+                        self.next_reconnect_unix =
+                            Some(now_unix.saturating_add(reconnect_delay_i64));
+                    }
+                }
+            }
+        } else if !self.cleared_for_idle {
+            match self.rpc.clear_activity() {
+                Ok(()) => {
+                    self.cleared_for_idle = true;
+                    self.last_sent_payload = None;
+                    self.last_rpc_push_unix = None;
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    tracing::warn!(error = %msg, "Discord IPC clear_activity failed");
+                    self.rpc.close();
+                    self.status = ConnectionStatus::Reconnecting;
+                    self.last_error = Some(msg);
+                    self.last_sent_payload = None;
+                    self.last_rpc_push_unix = None;
+                    self.next_reconnect_unix = Some(now_unix.saturating_add(reconnect_delay_i64));
+                }
+            }
+        }
+    }
+
+    fn build_activity_payload(&self) -> Option<ActivityPayload> {
+        let app = self.current_app.as_ref()?;
+        let resolved = self.current_resolved.as_ref()?;
+
+        let details = truncate_utf8(&resolved.detail, DISCORD_MAX_FIELD_BYTES).to_string();
+        let state = if self.config.show_window_title {
+            sanitize_discord_field(&app.title, DISCORD_MAX_FIELD_BYTES).map(str::to_string)
+        } else {
+            None
+        };
+        let large_text =
+            sanitize_discord_field(&resolved.name, DISCORD_MAX_FIELD_BYTES).map(str::to_string);
+
+        Some(ActivityPayload {
+            details,
+            state,
+            large_image: resolved.icon.clone(),
+            large_text,
+            start_timestamp: app.start_unix,
+        })
+    }
+
+    fn disconnect_and_clear(&mut self) {
+        if self.rpc.is_connected() {
+            let _ = self.rpc.clear_activity();
+        }
+        self.rpc.close();
+        self.last_sent_payload = None;
+        self.last_rpc_push_unix = None;
+        self.cleared_for_idle = false;
+    }
+
+    fn current_snapshot(&self) -> EngineSnapshot {
+        let (current_process, window_title, session_start_unix) = match &self.current_app {
+            Some(app) => (
+                Some(app.process_name.clone()),
+                if !self.config.show_window_title || app.title.trim().is_empty() {
+                    None
+                } else {
+                    Some(app.title.clone())
+                },
+                Some(app.start_unix),
+            ),
+            None => (None, None, None),
+        };
+
+        let (app_name, detail, icon_key, is_custom_mapping) = match &self.current_resolved {
+            Some(res) => (
+                Some(res.name.clone()),
+                Some(res.detail.clone()),
+                res.icon.clone(),
+                res.is_custom,
+            ),
+            None => (None, None, None, false),
+        };
+
+        EngineSnapshot {
+            status: self.status,
+            rpc_enabled: self.rpc_enabled,
+            locked: self.locked,
+            connected: self.rpc.is_connected(),
+            current_process,
+            app_name,
+            detail,
+            window_title,
+            icon_key,
+            is_custom_mapping,
+            session_start_unix,
+            last_error: self.last_error.clone(),
+            config_version: self.config_version,
+            reload_seq: self.reload_seq,
+            last_reload_error: self.last_reload_error.clone(),
+        }
+    }
+
+    fn publish_snapshot(&mut self) {
+        let next = self.current_snapshot();
+        if next != self.last_published {
+            {
+                let mut guard = self
+                    .shared_snapshot
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = next.clone();
+            }
+            self.last_published = next;
+            if let Some(cb) = &self.on_update {
+                cb();
+            }
+        }
+    }
+}
+
+/// Spawns the presence engine actor thread.
+pub fn spawn_engine(
+    config: AppConfig,
+    config_path: PathBuf,
+    detector: Box<dyn WindowDetector>,
+    rpc: Box<dyn RpcClient>,
+    on_update: Option<UpdateCallback>,
+) -> (EngineHandle, JoinHandle<()>) {
+    let (cmd_tx, cmd_rx) = unbounded();
+    let shared_snapshot = Arc::new(RwLock::new(EngineSnapshot {
+        rpc_enabled: true,
+        ..EngineSnapshot::default()
+    }));
+    let handle = EngineHandle {
+        cmd_tx,
+        snapshot: Arc::clone(&shared_snapshot),
+    };
+
+    let join = thread::spawn(move || {
+        let mut engine = PresenceEngine::new_with_shared_snapshot(
+            config,
+            config_path,
+            detector,
+            rpc,
+            on_update,
+            shared_snapshot,
+        );
+
+        engine.tick();
+
+        loop {
+            let wait = engine.next_poll_delay(unix_now());
+            match cmd_rx.recv_timeout(wait) {
+                Ok(cmd) => {
+                    if !engine.handle_command(cmd) {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    engine.tick();
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    engine.handle_command(EngineCommand::Shutdown);
+                    break;
+                }
+            }
+        }
+    });
+
+    (handle, join)
+}

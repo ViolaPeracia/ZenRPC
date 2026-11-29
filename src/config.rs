@@ -1,0 +1,312 @@
+//! Configuration schema, path resolution, validation, and atomic persistence.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use directories::ProjectDirs;
+use serde::de::{self, Deserializer, Visitor};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Minimum Discord Rich Presence update interval (Discord rate limit).
+pub const MIN_UPDATE_INTERVAL_SECS: u64 = 15;
+/// Default Discord Rich Presence update interval.
+pub const DEFAULT_UPDATE_INTERVAL_SECS: u64 = 15;
+/// Minimum reconnect backoff delay in seconds.
+pub const MIN_RECONNECT_DELAY_SECS: u64 = 5;
+/// Default reconnect backoff delay in seconds.
+pub const DEFAULT_RECONNECT_DELAY_SECS: u64 = 30;
+/// Maximum allowed timing interval (24 hours) to prevent overflow in timestamp arithmetic.
+pub const MAX_INTERVAL_SECS: u64 = 86_400;
+/// Legacy placeholder client ID string that should be treated as unconfigured.
+pub const PLACEHOLDER_CLIENT_ID: &str = "YOUR_CLIENT_ID_HERE";
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Single process-to-presence mapping entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AppMapping {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// Persistent user configuration (`config.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default, deserialize_with = "deserialize_client_id")]
+    pub client_id: String,
+    #[serde(default = "default_update_interval")]
+    pub update_interval: u64,
+    #[serde(default = "default_reconnect_delay")]
+    pub reconnect_delay: u64,
+    #[serde(default = "default_true")]
+    pub show_window_title: bool,
+    #[serde(default = "default_true")]
+    pub clear_on_idle: bool,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub start_on_login: bool,
+    #[serde(default, deserialize_with = "deserialize_custom_mappings")]
+    pub custom_mappings: BTreeMap<String, AppMapping>,
+}
+
+const fn default_update_interval() -> u64 {
+    DEFAULT_UPDATE_INTERVAL_SECS
+}
+
+const fn default_reconnect_delay() -> u64 {
+    DEFAULT_RECONNECT_DELAY_SECS
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+fn deserialize_client_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ClientIdVisitor;
+
+    impl<'de> Visitor<'de> for ClientIdVisitor {
+        type Value = String;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a string, integer, or null Discord client_id")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.trim().to_string())
+        }
+
+        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.trim().to_string())
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.to_string())
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.to_string())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(String::new())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(String::new())
+        }
+    }
+
+    deserializer.deserialize_any(ClientIdVisitor)
+}
+
+fn deserialize_custom_mappings<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, AppMapping>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<BTreeMap<String, AppMapping>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            update_interval: DEFAULT_UPDATE_INTERVAL_SECS,
+            reconnect_delay: DEFAULT_RECONNECT_DELAY_SECS,
+            show_window_title: true,
+            clear_on_idle: true,
+            minimize_to_tray: true,
+            start_on_login: false,
+            custom_mappings: BTreeMap::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Clamps timing intervals to safe bounds and trims `client_id`.
+    pub fn normalized(mut self) -> Self {
+        self.client_id = self.client_id.trim().to_string();
+        self.update_interval = self
+            .update_interval
+            .clamp(MIN_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS);
+        self.reconnect_delay = self
+            .reconnect_delay
+            .clamp(MIN_RECONNECT_DELAY_SECS, MAX_INTERVAL_SECS);
+        self
+    }
+
+    /// Returns `true` when `client_id` is a valid Discord Application Snowflake ID (17–20 digits).
+    pub fn has_usable_client_id(&self) -> bool {
+        is_valid_discord_client_id(&self.client_id)
+    }
+}
+
+/// Validates whether `raw` is a well-formed Discord Application Client ID (17–20 ASCII digits).
+pub fn is_valid_discord_client_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == PLACEHOLDER_CLIENT_ID {
+        return false;
+    }
+    (17..=20).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Typed errors returned by configuration loading and persistence operations.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("I/O error accessing config at '{path}': {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse config JSON at '{path}': {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to serialize config JSON: {0}")]
+    Serialize(#[from] serde_json::Error),
+}
+
+/// Resolves the active `config.json` path following CLI -> portable -> OS config dir precedence.
+pub fn resolve_config_path(cli_override: Option<&Path>, exe_dir: &Path) -> PathBuf {
+    if let Some(path) = cli_override {
+        return path.to_path_buf();
+    }
+
+    let portable = exe_dir.join("config.json");
+    if portable.is_file() {
+        return portable;
+    }
+
+    ProjectDirs::from("", "", "ZenRPC")
+        .map(|dirs| dirs.config_dir().join("config.json"))
+        .unwrap_or(portable)
+}
+
+/// Returns the user preview icons directory sibling to the resolved config file.
+pub fn icons_dir_for_config(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("icons")
+}
+
+/// Loads `config.json` from disk, creating a minimal file if missing.
+pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let cfg = AppConfig::default();
+            save_config_atomic(&cfg, path)?;
+            return Ok(cfg);
+        }
+        Err(source) => {
+            return Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let parsed: AppConfig = serde_json::from_str(content).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(parsed.normalized())
+}
+
+/// Atomically writes `bytes` to `path` via a sibling temporary file, `sync_all`, and rename.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8], temp_prefix: &str) -> std::io::Result<()> {
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)?;
+
+    let (tmp_path, mut tmp_file) = create_sibling_temp_file(parent, temp_prefix)?;
+
+    let write_result = tmp_file.write_all(bytes).and_then(|()| tmp_file.sync_all());
+    // Close the file handle before renaming (required on Windows).
+    drop(tmp_file);
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+/// Atomically persists `AppConfig` to disk via sibling temp file and rename.
+pub fn save_config_atomic(cfg: &AppConfig, path: &Path) -> Result<(), ConfigError> {
+    let normalized = cfg.clone().normalized();
+    let mut json = serde_json::to_string_pretty(&normalized)?;
+    json.push('\n');
+
+    write_bytes_atomic(path, json.as_bytes(), ".zenrpc-config").map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn create_sibling_temp_file(parent: &Path, prefix: &str) -> std::io::Result<(PathBuf, fs::File)> {
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!("{prefix}.{pid}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "failed to allocate unique temporary file",
+    ))
+}
