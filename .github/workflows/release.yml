@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build & Package Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Windows x64 release artifacts
+        shell: pwsh
+        run: |
+          $dist = "dist"
+          $stage = Join-Path $dist "stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item "target/release/zenrpc.exe" (Join-Path $dist "zenrpc-windows-x64.exe") -Force
+          Copy-Item "target/release/zenrpc.exe" (Join-Path $stage "zenrpc.exe") -Force
+          Copy-Item "README.md" (Join-Path $stage "README.md") -Force
+          Copy-Item "LICENSE" (Join-Path $stage "LICENSE") -Force
+
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath (Join-Path $dist "zenrpc-windows-x64.zip") -Force
+
+          $artifacts = @(
+            "zenrpc-windows-x64.exe",
+            "zenrpc-windows-x64.zip"
+          )
+          $lines = foreach ($name in $artifacts) {
+            $hash = (Get-FileHash -Path (Join-Path $dist $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Value $lines -Encoding utf8NoBOM
+
+          Get-Content (Join-Path $dist "SHA256SUMS.txt")
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zenrpc-windows-x64
+          path: |
+            dist/zenrpc-windows-x64.exe
+            dist/zenrpc-windows-x64.zip
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/zenrpc-windows-x64.exe
+            dist/zenrpc-windows-x64.zip
+            dist/SHA256SUMS.txt
