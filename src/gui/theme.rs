@@ -313,14 +313,18 @@ pub fn segmented_item(ui: &mut Ui, label: &str, selected: bool) -> Response {
     )
 }
 
-/// Clean flat 36x20 toggle switch matching the dark Discord-native aesthetic.
-pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
+/// Clean flat 36x20 toggle switch matching the dark Discord-native aesthetic,
+/// with accessible Checkbox metadata for Windows UI Automation / screen readers.
+pub fn toggle_switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     let desired_size = Vec2::new(36.0, 20.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, label)
+    });
 
     if ui.is_rect_visible(rect) {
         let track_fill = if *on {

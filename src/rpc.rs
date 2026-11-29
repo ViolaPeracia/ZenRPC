@@ -3,7 +3,7 @@
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use thiserror::Error;
 
-use crate::config::PLACEHOLDER_CLIENT_ID;
+use crate::config::is_valid_discord_client_id;
 use crate::engine::truncate_utf8;
 
 /// Maximum UTF-8 byte length accepted by Discord Rich Presence text fields.
@@ -26,10 +26,35 @@ pub struct ActivityPayload {
 pub enum RpcError {
     #[error("Discord RPC is not connected")]
     NotConnected,
-    #[error("invalid Discord client ID: {0}")]
+    #[error(
+        "Invalid Discord Client ID. Enter the 17–20 digit Application ID from Discord Developer Portal."
+    )]
     InvalidClientId(String),
-    #[error("Discord IPC error: {0}")]
+    #[error("{0}")]
     Ipc(String),
+}
+
+/// Converts raw `discord-rich-presence` IPC errors into plain, user-friendly status messages.
+pub fn friendly_ipc_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("broken pipe")
+        || lower.contains("pipe is being closed")
+        || lower.contains("pipe has been ended")
+        || lower.contains("os error 232")
+        || lower.contains("os error 109")
+        || lower.contains("unexpected eof")
+    {
+        return "Lost connection to Discord. Waiting for Discord to reopen.".to_string();
+    }
+    if lower.contains("failed to connect to ipc socket")
+        || lower.contains("no such file")
+        || lower.contains("cannot find the file")
+        || lower.contains("os error 2")
+        || lower.contains("connection refused")
+    {
+        return "Discord desktop app is not running. Open Discord to connect.".to_string();
+    }
+    format!("Could not communicate with Discord: {raw}")
 }
 
 /// Abstraction over Discord IPC owned exclusively by the presence engine thread.
@@ -75,7 +100,7 @@ impl Drop for DiscordRpcClient {
 impl RpcClient for DiscordRpcClient {
     fn connect(&mut self, client_id: &str) -> Result<(), RpcError> {
         let trimmed = client_id.trim();
-        if trimmed.is_empty() || trimmed == PLACEHOLDER_CLIENT_ID {
+        if !is_valid_discord_client_id(trimmed) {
             return Err(RpcError::InvalidClientId(trimmed.to_string()));
         }
 
@@ -85,7 +110,7 @@ impl RpcClient for DiscordRpcClient {
         let mut client = DiscordIpcClient::new(trimmed);
         client
             .connect()
-            .map_err(|err| RpcError::Ipc(err.to_string()))?;
+            .map_err(|err| RpcError::Ipc(friendly_ipc_error(&err.to_string())))?;
 
         self.inner = Some(client);
         self.connected = true;
@@ -136,7 +161,7 @@ impl RpcClient for DiscordRpcClient {
         let result = match self.inner.as_mut() {
             Some(client) => client
                 .set_activity(act)
-                .map_err(|err| RpcError::Ipc(err.to_string())),
+                .map_err(|err| RpcError::Ipc(friendly_ipc_error(&err.to_string()))),
             None => Err(RpcError::NotConnected),
         };
 
@@ -154,7 +179,7 @@ impl RpcClient for DiscordRpcClient {
         let result = match self.inner.as_mut() {
             Some(client) => client
                 .clear_activity()
-                .map_err(|err| RpcError::Ipc(err.to_string())),
+                .map_err(|err| RpcError::Ipc(friendly_ipc_error(&err.to_string()))),
             None => Ok(()),
         };
 

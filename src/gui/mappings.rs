@@ -16,8 +16,8 @@ use crate::mappings::{MappingCatalog, sanitize_icon_key, strip_exe_suffix};
 
 /// Debounce window for live search queries in milliseconds.
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
-/// Default number of rows displayed per table page.
-pub const DEFAULT_PAGE_SIZE: usize = 9;
+/// Default number of rows displayed per table page (fits cleanly in the default 760x540 window).
+pub const DEFAULT_PAGE_SIZE: usize = 6;
 
 /// Filter selection for the Mappings table toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,13 +37,18 @@ pub struct MappingRow {
 }
 
 /// Builds a deduplicated, sorted table of effective user overrides plus non-overridden defaults.
+///
+/// Deduplicates cross-platform duplicate stems (for example `firefox` and `firefox.exe`) so
+/// Windows users see `.exe` defaults while non-Windows users see extensionless defaults, and a
+/// user override like `notepad` cleanly supersedes the built-in `notepad.exe` row.
 pub fn build_mapping_rows(catalog: &MappingCatalog) -> Vec<MappingRow> {
     let overrides = catalog.effective_user_overrides();
-    let mut seen_lower = HashSet::with_capacity(overrides.len());
+    let mut seen_stems = HashSet::with_capacity(overrides.len());
     let mut rows = Vec::with_capacity(catalog.builtin_defaults().len() + overrides.len());
 
     for (key, mapping) in overrides {
-        seen_lower.insert(key.trim().to_ascii_lowercase());
+        let stem = strip_exe_suffix(key.trim()).to_ascii_lowercase();
+        seen_stems.insert(stem);
         rows.push(MappingRow {
             process_key: key,
             mapping,
@@ -51,11 +56,37 @@ pub fn build_mapping_rows(catalog: &MappingCatalog) -> Vec<MappingRow> {
         });
     }
 
+    // Group non-overridden built-in defaults by stem so platform pairs (`app` vs `app.exe`)
+    // collapse into one clear row matching the host OS.
+    let mut builtin_by_stem: std::collections::HashMap<String, (&String, &AppMapping)> =
+        std::collections::HashMap::with_capacity(catalog.builtin_defaults().len());
+    let prefer_exe = cfg!(windows);
+
     for (key, mapping) in catalog.builtin_defaults() {
-        let lower = key.trim().to_ascii_lowercase();
-        if seen_lower.contains(&lower) {
+        let trimmed = key.trim();
+        let stem = strip_exe_suffix(trimmed).to_ascii_lowercase();
+        if seen_stems.contains(&stem) {
             continue;
         }
+        let has_exe = trimmed.len() != strip_exe_suffix(trimmed).len();
+        match builtin_by_stem.get(&stem) {
+            None => {
+                builtin_by_stem.insert(stem, (key, mapping));
+            }
+            Some((existing_key, _)) => {
+                let existing_trimmed = existing_key.trim();
+                let existing_has_exe =
+                    existing_trimmed.len() != strip_exe_suffix(existing_trimmed).len();
+                let should_replace = (prefer_exe && has_exe && !existing_has_exe)
+                    || (!prefer_exe && !has_exe && existing_has_exe);
+                if should_replace {
+                    builtin_by_stem.insert(stem, (key, mapping));
+                }
+            }
+        }
+    }
+
+    for (key, mapping) in builtin_by_stem.into_values() {
         rows.push(MappingRow {
             process_key: key.clone(),
             mapping: mapping.clone(),
@@ -123,6 +154,7 @@ pub struct MappingsState {
     page_size: usize,
     cached_rows: Vec<MappingRow>,
     cached_key: Option<(u64, String, MappingFilter)>,
+    pending_remove_key: Option<String>,
     modal: Option<MappingModalState>,
     feedback: Option<(String, bool)>,
 }
@@ -138,6 +170,7 @@ impl Default for MappingsState {
             page_size: DEFAULT_PAGE_SIZE,
             cached_rows: Vec::new(),
             cached_key: None,
+            pending_remove_key: None,
             modal: None,
             feedback: None,
         }
@@ -189,6 +222,7 @@ impl MappingsState {
     /// Clears transient feedback banners (for example after a full config reload).
     pub fn clear_feedback(&mut self) {
         self.feedback = None;
+        self.pending_remove_key = None;
     }
 
     /// Renders the Mappings tab and returns `Some(updated_config)` whenever mappings change.
@@ -246,6 +280,7 @@ impl MappingsState {
                             if theme::segmented_item(ui, label, self.filter == variant).clicked() {
                                 self.filter = variant;
                                 self.page = 0;
+                                self.pending_remove_key = None;
                             }
                         }
                     });
@@ -253,6 +288,7 @@ impl MappingsState {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::primary_button(ui, "Add mapping").clicked() {
+                    self.pending_remove_key = None;
                     self.modal = Some(MappingModalState::new_empty());
                 }
             });
@@ -291,6 +327,7 @@ impl MappingsState {
 
         let mut row_to_edit: Option<MappingRow> = None;
         let mut key_to_remove: Option<String> = None;
+        let mut next_pending_remove: Option<Option<String>> = None;
 
         // Flat bordered table surface (Level 1 — no card-in-card nesting).
         Frame::new()
@@ -306,9 +343,9 @@ impl MappingsState {
                 let col_proc = (total_w * 0.24).max(130.0);
                 let col_name = (total_w * 0.22).max(115.0);
                 let col_source = 64.0;
-                let col_actions = 104.0;
+                let col_actions = 114.0;
                 let col_detail =
-                    (total_w - col_proc - col_name - col_source - col_actions - 32.0).max(110.0);
+                    (total_w - col_proc - col_name - col_source - col_actions - 32.0).max(100.0);
 
                 // Table header row (sentence case, muted 11.5px).
                 ui.horizontal(|ui| {
@@ -450,14 +487,58 @@ impl MappingsState {
                             fixed_col(ui, col_actions, |ui| {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                                    if row.is_custom
-                                        && theme::quiet_link_button(ui, "Remove", theme::STATUS_RED)
+                                    let is_confirming = self
+                                        .pending_remove_key
+                                        .as_deref()
+                                        .is_some_and(|k| k == row.process_key);
+                                    if row.is_custom {
+                                        if is_confirming {
+                                            if theme::quiet_link_button(
+                                                ui,
+                                                "Cancel",
+                                                theme::TEXT_MUTED,
+                                            )
                                             .clicked()
-                                    {
-                                        key_to_remove = Some(row.process_key.clone());
-                                    }
-                                    if theme::quiet_link_button(ui, "Edit", theme::TEXT_SECONDARY)
-                                        .clicked()
+                                            {
+                                                next_pending_remove = Some(None);
+                                            }
+                                            if theme::quiet_link_button(
+                                                ui,
+                                                "Confirm",
+                                                theme::STATUS_RED,
+                                            )
+                                            .clicked()
+                                            {
+                                                key_to_remove = Some(row.process_key.clone());
+                                                next_pending_remove = Some(None);
+                                            }
+                                        } else {
+                                            if theme::quiet_link_button(
+                                                ui,
+                                                "Remove",
+                                                theme::STATUS_RED,
+                                            )
+                                            .clicked()
+                                            {
+                                                next_pending_remove =
+                                                    Some(Some(row.process_key.clone()));
+                                            }
+                                            if theme::quiet_link_button(
+                                                ui,
+                                                "Edit",
+                                                theme::TEXT_SECONDARY,
+                                            )
+                                            .clicked()
+                                            {
+                                                row_to_edit = Some(row.clone());
+                                            }
+                                        }
+                                    } else if theme::quiet_link_button(
+                                        ui,
+                                        "Edit",
+                                        theme::TEXT_SECONDARY,
+                                    )
+                                    .clicked()
                                     {
                                         row_to_edit = Some(row.clone());
                                     }
@@ -496,6 +577,7 @@ impl MappingsState {
                     .clicked()
                 {
                     self.page += 1;
+                    self.pending_remove_key = None;
                 }
 
                 ui.label(
@@ -511,11 +593,17 @@ impl MappingsState {
                     .clicked()
                 {
                     self.page -= 1;
+                    self.pending_remove_key = None;
                 }
             });
         });
 
+        if let Some(updated_pending) = next_pending_remove {
+            self.pending_remove_key = updated_pending;
+        }
+
         if let Some(row) = row_to_edit {
+            self.pending_remove_key = None;
             self.modal = Some(MappingModalState::from_row(&row));
         }
 
@@ -655,12 +743,15 @@ impl MappingsState {
                         }
                     });
                     ui.add_space(theme::SPACE_XS);
-                    ui.label(
-                        RichText::new(
-                            "Letters, digits, _ and - only. Matches your Discord Developer Portal asset key.",
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "Letters, digits, _ and - only. Import PNG updates local preview only; upload the same key in Discord Developer Portal for Discord.",
+                            )
+                            .font(theme::regular_font(11.5))
+                            .color(theme::TEXT_MUTED),
                         )
-                        .font(theme::regular_font(11.5))
-                        .color(theme::TEXT_MUTED),
+                        .wrap(),
                     );
                     if let Some(notice) = &form.import_notice {
                         ui.add_space(theme::SPACE_XS);
@@ -762,7 +853,11 @@ fn fixed_col(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         Vec2::new(width, 26.0),
         Layout::left_to_right(Align::Center),
-        add_contents,
+        |ui| {
+            ui.set_min_size(Vec2::new(width, 26.0));
+            ui.set_max_width(width);
+            add_contents(ui);
+        },
     );
 }
 

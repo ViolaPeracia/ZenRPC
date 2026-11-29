@@ -6,7 +6,8 @@ use tempfile::TempDir;
 use zenrpc::config::{
     AppConfig, AppMapping, ConfigError, DEFAULT_RECONNECT_DELAY_SECS, DEFAULT_UPDATE_INTERVAL_SECS,
     MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
-    icons_dir_for_config, load_config, resolve_config_path, save_config_atomic,
+    icons_dir_for_config, is_valid_discord_client_id, load_config, resolve_config_path,
+    save_config_atomic,
 };
 
 #[test]
@@ -118,6 +119,25 @@ fn load_config_accepts_numeric_string_and_null_client_id() {
     .expect("write");
     let cfg_ph = load_config(&placeholder_path).expect("placeholder client_id");
     assert!(!cfg_ph.has_usable_client_id());
+
+    // Strict Discord Snowflake ID validation (17-20 ASCII digits).
+    assert!(is_valid_discord_client_id("12345678901234567"));
+    assert!(is_valid_discord_client_id("12345678901234567890"));
+    for bad in [
+        "",
+        "   ",
+        "my_discord_username",
+        "12345",
+        "1234567890123456",
+        "123456789012345678901",
+        "12345678901234567a",
+        PLACEHOLDER_CLIENT_ID,
+    ] {
+        assert!(
+            !is_valid_discord_client_id(bad),
+            "expected '{bad}' to be rejected as invalid Discord Client ID"
+        );
+    }
 }
 
 #[test]

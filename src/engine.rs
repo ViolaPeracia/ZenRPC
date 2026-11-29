@@ -125,12 +125,17 @@ pub struct PresenceEngine {
     current_app: Option<TrackedApp>,
     current_resolved: Option<ResolvedApp>,
     last_sent_payload: Option<ActivityPayload>,
+    last_rpc_push_unix: Option<i64>,
     cleared_for_idle: bool,
     logged_unconfigured: bool,
     next_reconnect_unix: Option<i64>,
     last_error: Option<String>,
     config_version: u64,
 }
+
+/// Local foreground-window polling interval (seconds), decoupled from Discord's 15s IPC rate limit
+/// so the dashboard preview and session timer update responsively when switching applications.
+pub const LOCAL_POLL_INTERVAL_SECS: u64 = 2;
 
 impl PresenceEngine {
     /// Creates a new engine instance owning `detector` and `rpc`.
@@ -182,6 +187,7 @@ impl PresenceEngine {
             current_app: None,
             current_resolved: None,
             last_sent_payload: None,
+            last_rpc_push_unix: None,
             cleared_for_idle: false,
             logged_unconfigured: false,
             next_reconnect_unix: None,
@@ -239,6 +245,7 @@ impl PresenceEngine {
                 true
             }
             EngineCommand::ToggleLock => {
+                self.last_rpc_push_unix = None;
                 if self.locked {
                     self.locked = false;
                     self.locked_target = None;
@@ -283,8 +290,16 @@ impl PresenceEngine {
     }
 
     /// Computes how long the actor loop should wait before the next automatic tick.
+    ///
+    /// Local window detection polls every [`LOCAL_POLL_INTERVAL_SECS`] seconds while active so the
+    /// dashboard and session start timestamp stay accurate; outbound Discord `set_activity` calls
+    /// remain rate-limited to `config.update_interval` seconds inside `sync_rpc`.
     pub fn next_poll_delay(&self, now_unix: i64) -> Duration {
-        let base = Duration::from_secs(self.config.update_interval);
+        let base = if self.rpc_enabled {
+            Duration::from_secs(LOCAL_POLL_INTERVAL_SECS.min(self.config.update_interval))
+        } else {
+            Duration::from_secs(self.config.update_interval)
+        };
         if self.rpc_enabled
             && self.config.has_usable_client_id()
             && !self.rpc.is_connected()
@@ -305,6 +320,7 @@ impl PresenceEngine {
         self.config_version = self.config_version.saturating_add(1);
         self.last_error = None;
         self.last_sent_payload = None;
+        self.last_rpc_push_unix = None;
 
         if client_id_changed {
             self.logged_unconfigured = false;
@@ -444,6 +460,7 @@ impl PresenceEngine {
                     self.next_reconnect_unix = None;
                     self.cleared_for_idle = false;
                     self.last_sent_payload = None;
+                    self.last_rpc_push_unix = None;
                     tracing::info!("connected to Discord IPC");
                 }
                 Err(err) => {
@@ -465,10 +482,22 @@ impl PresenceEngine {
 
         if let Some(payload) = self.build_activity_payload() {
             self.cleared_for_idle = false;
-            if self.last_sent_payload.as_ref() != Some(&payload) {
+            if let Some(last_push) = self.last_rpc_push_unix
+                && last_push > now_unix
+            {
+                // Recover cleanly if the system wall clock jumps backward.
+                self.last_rpc_push_unix = None;
+            }
+            let min_push_gap = i64::try_from(self.config.update_interval).unwrap_or(i64::MAX);
+            let push_allowed = self
+                .last_rpc_push_unix
+                .is_none_or(|last| now_unix.saturating_sub(last) >= min_push_gap);
+
+            if push_allowed && self.last_sent_payload.as_ref() != Some(&payload) {
                 match self.rpc.set_activity(&payload) {
                     Ok(()) => {
                         self.last_sent_payload = Some(payload);
+                        self.last_rpc_push_unix = Some(now_unix);
                     }
                     Err(err) => {
                         let msg = err.to_string();
@@ -477,6 +506,7 @@ impl PresenceEngine {
                         self.status = ConnectionStatus::Reconnecting;
                         self.last_error = Some(msg);
                         self.last_sent_payload = None;
+                        self.last_rpc_push_unix = None;
                         self.next_reconnect_unix =
                             Some(now_unix.saturating_add(reconnect_delay_i64));
                     }
@@ -487,6 +517,7 @@ impl PresenceEngine {
                 Ok(()) => {
                     self.cleared_for_idle = true;
                     self.last_sent_payload = None;
+                    self.last_rpc_push_unix = None;
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -495,6 +526,7 @@ impl PresenceEngine {
                     self.status = ConnectionStatus::Reconnecting;
                     self.last_error = Some(msg);
                     self.last_sent_payload = None;
+                    self.last_rpc_push_unix = None;
                     self.next_reconnect_unix = Some(now_unix.saturating_add(reconnect_delay_i64));
                 }
             }
@@ -529,6 +561,7 @@ impl PresenceEngine {
         }
         self.rpc.close();
         self.last_sent_payload = None;
+        self.last_rpc_push_unix = None;
         self.cleared_for_idle = false;
     }
 
@@ -536,7 +569,7 @@ impl PresenceEngine {
         let (current_process, window_title, session_start_unix) = match &self.current_app {
             Some(app) => (
                 Some(app.process_name.clone()),
-                if app.title.trim().is_empty() {
+                if !self.config.show_window_title || app.title.trim().is_empty() {
                     None
                 } else {
                     Some(app.title.clone())

@@ -3,12 +3,16 @@
 use std::fs;
 use std::path::Path;
 
-use egui::{Align, Align2, Label, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2};
+use egui::{
+    Align, Align2, Label, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2,
+    scroll_area::ScrollBarVisibility,
+};
 
 use crate::config::{
     AppConfig, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS,
-    icons_dir_for_config,
+    icons_dir_for_config, is_valid_discord_client_id,
 };
+use crate::gui::dashboard::DISCORD_DEVELOPER_PORTAL_URL;
 use crate::gui::{save_config_safely, theme};
 use crate::platform;
 
@@ -22,6 +26,7 @@ pub struct SettingsForm {
     pub show_window_title: bool,
     pub minimize_to_tray: bool,
     pub start_on_login: bool,
+    saved_autostart: bool,
     feedback: Option<(String, bool)>,
 }
 
@@ -42,6 +47,7 @@ impl SettingsForm {
             show_window_title: cfg.show_window_title,
             minimize_to_tray: cfg.minimize_to_tray,
             start_on_login,
+            saved_autostart: start_on_login,
             feedback: None,
         }
     }
@@ -53,9 +59,28 @@ impl SettingsForm {
             .map(|(msg, err)| (msg.as_str(), *err))
     }
 
+    /// Returns `true` when any editable field differs from `current_config` or saved autostart state.
+    pub fn has_unsaved_changes(&self, current_config: &AppConfig) -> bool {
+        self.client_id.trim() != current_config.client_id.trim()
+            || self.update_interval_text.trim() != current_config.update_interval.to_string()
+            || self.reconnect_delay_text.trim() != current_config.reconnect_delay.to_string()
+            || self.clear_on_idle != current_config.clear_on_idle
+            || self.show_window_title != current_config.show_window_title
+            || self.minimize_to_tray != current_config.minimize_to_tray
+            || self.start_on_login != self.saved_autostart
+    }
+
     /// Validates form fields and builds an updated [`AppConfig`], preserving values > 120s
     /// up to [`MAX_INTERVAL_SECS`].
     pub fn parse_and_validate(&self, base: &AppConfig) -> Result<AppConfig, String> {
+        let trimmed_client_id = self.client_id.trim();
+        if !trimmed_client_id.is_empty() && !is_valid_discord_client_id(trimmed_client_id) {
+            return Err(
+                "Client ID must be a 17–20 digit Application ID from Discord Developer Portal (or leave blank)."
+                    .to_string(),
+            );
+        }
+
         let update_interval = self
             .update_interval_text
             .trim()
@@ -89,7 +114,7 @@ impl SettingsForm {
         }
 
         Ok(AppConfig {
-            client_id: self.client_id.trim().to_string(),
+            client_id: trimmed_client_id.to_string(),
             update_interval,
             reconnect_delay,
             show_window_title: self.show_window_title,
@@ -100,7 +125,7 @@ impl SettingsForm {
         })
     }
 
-    /// Renders the Settings tab and returns `Some(updated_config)` when saved successfully.
+    /// Renders the Settings tab with a scrollable form body and a sticky bottom action footer.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -109,22 +134,66 @@ impl SettingsForm {
         custom_config_override: Option<&Path>,
     ) -> Option<AppConfig> {
         let mut updated_config = None;
+        let mut edited = false;
+
+        // Reserve space at the bottom so Save changes and feedback stay visible at 760x540.
+        let footer_reserve = 74.0;
+        let scroll_max_height = (ui.available_height() - footer_reserve).max(160.0);
 
         ScrollArea::vertical()
+            .max_height(scroll_max_height)
             .auto_shrink([false, false])
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
+                // Leave a small right inset so right-aligned controls don't collide with the scrollbar.
+                ui.set_max_width((ui.available_width() - 12.0).max(320.0));
+
                 // Section 1: Discord
                 section_heading(ui, "Discord");
-                ui.add_space(theme::SPACE_MD);
+                ui.add_space(theme::SPACE_SM);
 
-                setting_row(ui, "Client ID", None, |ui| {
-                    ui.add(
-                        TextEdit::singleline(&mut self.client_id)
-                            .hint_text("Discord Application Client ID")
-                            .desired_width(280.0)
-                            .min_size(Vec2::new(280.0, theme::CONTROL_HEIGHT))
-                            .align(Align2::LEFT_CENTER),
-                    );
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Client ID")
+                                .font(theme::regular_font(13.0))
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_XS;
+                            ui.label(
+                                RichText::new("17–20 digit Application ID from")
+                                    .font(theme::regular_font(11.5))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            if theme::quiet_link_button(
+                                ui,
+                                "Discord Developer Portal",
+                                theme::ACCENT_BLURPLE,
+                            )
+                            .clicked()
+                                && let Err(err) =
+                                    platform::open_https_url(DISCORD_DEVELOPER_PORTAL_URL)
+                            {
+                                self.feedback = Some((err, true));
+                            }
+                        });
+                    });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.client_id)
+                                    .hint_text("e.g. 123456789012345678")
+                                    .desired_width(250.0)
+                                    .min_size(Vec2::new(250.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
                 });
                 ui.add_space(theme::SPACE_MD);
 
@@ -133,12 +202,17 @@ impl SettingsForm {
                     "Update interval (seconds)",
                     Some("Minimum 15 seconds (Discord rate limit)"),
                     |ui| {
-                        ui.add(
-                            TextEdit::singleline(&mut self.update_interval_text)
-                                .desired_width(112.0)
-                                .min_size(Vec2::new(112.0, theme::CONTROL_HEIGHT))
-                                .align(Align2::LEFT_CENTER),
-                        );
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.update_interval_text)
+                                    .desired_width(112.0)
+                                    .min_size(Vec2::new(112.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
                     },
                 );
                 ui.add_space(theme::SPACE_MD);
@@ -148,140 +222,162 @@ impl SettingsForm {
                     "Reconnect delay (seconds)",
                     Some("Minimum 5 seconds"),
                     |ui| {
-                        ui.add(
-                            TextEdit::singleline(&mut self.reconnect_delay_text)
-                                .desired_width(112.0)
-                                .min_size(Vec2::new(112.0, theme::CONTROL_HEIGHT))
-                                .align(Align2::LEFT_CENTER),
-                        );
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.reconnect_delay_text)
+                                    .desired_width(112.0)
+                                    .min_size(Vec2::new(112.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
                     },
                 );
 
-                ui.add_space(theme::SPACE_LG);
+                ui.add_space(theme::SPACE_MD);
                 theme::hairline_divider(ui);
-                ui.add_space(theme::SPACE_LG);
+                ui.add_space(theme::SPACE_MD);
 
                 // Section 2: Behavior
                 section_heading(ui, "Behavior");
-                ui.add_space(theme::SPACE_MD);
+                ui.add_space(theme::SPACE_SM);
 
-                toggle_row(ui, "Clear presence when idle", &mut self.clear_on_idle);
-                ui.add_space(theme::SPACE_MD);
-                toggle_row(ui, "Show active window title", &mut self.show_window_title);
+                if toggle_row(ui, "Clear presence when idle", &mut self.clear_on_idle) {
+                    edited = true;
+                }
+                ui.add_space(theme::SPACE_SM);
+                if toggle_row(ui, "Show active window title", &mut self.show_window_title) {
+                    edited = true;
+                }
 
-                ui.add_space(theme::SPACE_LG);
+                ui.add_space(theme::SPACE_MD);
                 theme::hairline_divider(ui);
-                ui.add_space(theme::SPACE_LG);
+                ui.add_space(theme::SPACE_MD);
 
                 // Section 3: Window & startup
                 section_heading(ui, "Window & startup");
-                ui.add_space(theme::SPACE_MD);
+                ui.add_space(theme::SPACE_SM);
 
-                toggle_row(ui, "Hide to tray on close", &mut self.minimize_to_tray);
-                ui.add_space(theme::SPACE_MD);
-                toggle_row(ui, "Start with Windows", &mut self.start_on_login);
+                if toggle_row(ui, "Hide to tray on close", &mut self.minimize_to_tray) {
+                    edited = true;
+                }
+                ui.add_space(theme::SPACE_SM);
+                if toggle_row(ui, "Start with Windows", &mut self.start_on_login) {
+                    edited = true;
+                }
+                ui.add_space(theme::SPACE_SM);
+            });
 
-                ui.add_space(theme::SPACE_XL);
-                theme::hairline_divider(ui);
-                ui.add_space(theme::SPACE_LG);
+        if edited {
+            self.feedback = None;
+        }
 
-                // Footer: primary Save changes button + inline feedback + quiet folder links.
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::SPACE_MD;
+        ui.add_space(theme::SPACE_SM);
+        theme::hairline_divider(ui);
+        ui.add_space(theme::SPACE_SM);
 
-                    if theme::primary_button(ui, "Save changes").clicked() {
-                        match self.parse_and_validate(current_config) {
-                            Ok(mut next_cfg) => {
-                                // Sync Windows Registry autostart BEFORE persisting config.json so
-                                // a registry failure never leaves start_on_login saved as enabled.
-                                let autostart_warning =
-                                    sync_autostart(next_cfg.start_on_login, custom_config_override);
-                                if autostart_warning.is_some() {
-                                    let actual = platform::is_autostart_enabled();
-                                    next_cfg.start_on_login = actual;
-                                    self.start_on_login = actual;
-                                }
+        // Sticky footer: always-visible Save changes button + unsaved/feedback status + folder links.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_MD;
 
-                                match save_config_safely(&next_cfg, config_path) {
-                                    Ok(()) => {
-                                        self.client_id = next_cfg.client_id.clone();
-                                        self.update_interval_text =
-                                            next_cfg.update_interval.to_string();
-                                        self.reconnect_delay_text =
-                                            next_cfg.reconnect_delay.to_string();
-                                        self.feedback = match autostart_warning {
-                                            Some(warn) => Some((
-                                                format!(
-                                                    "Settings saved, but autostart failed: {warn}"
-                                                ),
-                                                true,
-                                            )),
-                                            None => Some(("Settings saved.".to_string(), false)),
-                                        };
-                                        updated_config = Some(next_cfg);
-                                    }
-                                    Err(err) => {
-                                        self.feedback = Some((err, true));
-                                    }
-                                }
+            if theme::primary_button(ui, "Save changes").clicked() {
+                match self.parse_and_validate(current_config) {
+                    Ok(mut next_cfg) => {
+                        // Sync Windows Registry autostart BEFORE persisting config.json so
+                        // a registry failure never leaves start_on_login saved as enabled.
+                        let autostart_warning =
+                            sync_autostart(next_cfg.start_on_login, custom_config_override);
+                        if autostart_warning.is_some() {
+                            let actual = platform::is_autostart_enabled();
+                            next_cfg.start_on_login = actual;
+                            self.start_on_login = actual;
+                        }
+
+                        match save_config_safely(&next_cfg, config_path) {
+                            Ok(()) => {
+                                self.client_id = next_cfg.client_id.clone();
+                                self.update_interval_text = next_cfg.update_interval.to_string();
+                                self.reconnect_delay_text = next_cfg.reconnect_delay.to_string();
+                                self.saved_autostart = next_cfg.start_on_login;
+                                self.feedback = match autostart_warning {
+                                    Some(warn) => Some((
+                                        format!("Settings saved, but autostart failed: {warn}"),
+                                        true,
+                                    )),
+                                    None => Some(("Settings saved.".to_string(), false)),
+                                };
+                                updated_config = Some(next_cfg);
                             }
                             Err(err) => {
                                 self.feedback = Some((err, true));
                             }
                         }
                     }
+                    Err(err) => {
+                        self.feedback = Some((err, true));
+                    }
+                }
+            }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SPACE_LG;
+            if self.feedback.is_none() && self.has_unsaved_changes(current_config) {
+                ui.label(
+                    RichText::new("Unsaved changes")
+                        .font(theme::regular_font(12.0))
+                        .color(theme::STATUS_AMBER),
+                );
+            }
 
-                        if theme::quiet_link_button(ui, "Open icons folder", theme::TEXT_SECONDARY)
-                            .clicked()
-                        {
-                            let icons_dir = icons_dir_for_config(config_path);
-                            if let Err(err) = fs::create_dir_all(&icons_dir) {
-                                self.feedback =
-                                    Some((format!("Could not create icons folder: {err}"), true));
-                            } else if let Err(err) = platform::open_path_externally(&icons_dir) {
-                                self.feedback =
-                                    Some((format!("Could not open icons folder: {err}"), true));
-                            }
-                        }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_LG;
 
-                        if theme::quiet_link_button(ui, "Open config folder", theme::TEXT_SECONDARY)
-                            .clicked()
-                        {
-                            let config_dir = config_path
-                                .parent()
-                                .filter(|p| !p.as_os_str().is_empty())
-                                .unwrap_or_else(|| Path::new("."));
-                            if let Err(err) = fs::create_dir_all(config_dir) {
-                                self.feedback =
-                                    Some((format!("Could not create config folder: {err}"), true));
-                            } else if let Err(err) = platform::open_path_externally(config_dir) {
-                                self.feedback =
-                                    Some((format!("Could not open config folder: {err}"), true));
-                            }
-                        }
-                    });
-                });
+                if theme::quiet_link_button(ui, "Open icons folder", theme::TEXT_SECONDARY)
+                    .clicked()
+                {
+                    let icons_dir = icons_dir_for_config(config_path);
+                    if let Err(err) = fs::create_dir_all(&icons_dir) {
+                        self.feedback =
+                            Some((format!("Could not create icons folder: {err}"), true));
+                    } else if let Err(err) = platform::open_path_externally(&icons_dir) {
+                        self.feedback = Some((format!("Could not open icons folder: {err}"), true));
+                    }
+                }
 
-                if let Some((msg, is_error)) = &self.feedback {
-                    ui.add_space(theme::SPACE_SM);
-                    let color = if *is_error {
-                        theme::STATUS_RED
-                    } else {
-                        theme::STATUS_EMERALD
-                    };
-                    ui.add(
-                        Label::new(
-                            RichText::new(msg)
-                                .font(theme::regular_font(12.0))
-                                .color(color),
-                        )
-                        .wrap(),
-                    );
+                if theme::quiet_link_button(ui, "Open config folder", theme::TEXT_SECONDARY)
+                    .clicked()
+                {
+                    let config_dir = config_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    if let Err(err) = fs::create_dir_all(config_dir) {
+                        self.feedback =
+                            Some((format!("Could not create config folder: {err}"), true));
+                    } else if let Err(err) = platform::open_path_externally(config_dir) {
+                        self.feedback =
+                            Some((format!("Could not open config folder: {err}"), true));
+                    }
                 }
             });
+        });
+
+        if let Some((msg, is_error)) = &self.feedback {
+            ui.add_space(theme::SPACE_XS);
+            let color = if *is_error {
+                theme::STATUS_RED
+            } else {
+                theme::STATUS_EMERALD
+            };
+            ui.add(
+                Label::new(
+                    RichText::new(msg)
+                        .font(theme::regular_font(12.0))
+                        .color(color),
+                )
+                .wrap(),
+            );
+        }
 
         updated_config
     }
@@ -318,7 +414,8 @@ fn setting_row(ui: &mut Ui, label: &str, helper: Option<&str>, control: impl FnO
     });
 }
 
-fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) {
+fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(label)
@@ -326,9 +423,12 @@ fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) {
                 .color(theme::TEXT_PRIMARY),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            theme::toggle_switch(ui, value);
+            if theme::toggle_switch(ui, label, value).changed() {
+                changed = true;
+            }
         });
     });
+    changed
 }
 
 fn sync_autostart(enabled: bool, custom_config_override: Option<&Path>) -> Option<String> {

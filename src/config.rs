@@ -167,11 +167,19 @@ impl AppConfig {
         self
     }
 
-    /// Returns `true` when `client_id` is non-empty and not the placeholder value.
+    /// Returns `true` when `client_id` is a valid Discord Application Snowflake ID (17–20 digits).
     pub fn has_usable_client_id(&self) -> bool {
-        let trimmed = self.client_id.trim();
-        !trimmed.is_empty() && trimmed != PLACEHOLDER_CLIENT_ID
+        is_valid_discord_client_id(&self.client_id)
     }
+}
+
+/// Validates whether `raw` is a well-formed Discord Application Client ID (17–20 ASCII digits).
+pub fn is_valid_discord_client_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == PLACEHOLDER_CLIENT_ID {
+        return false;
+    }
+    (17..=20).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Typed errors returned by configuration loading and persistence operations.

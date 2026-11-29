@@ -206,6 +206,15 @@ pub fn open_path_externally(path: &Path) -> Result<(), String> {
     open::that(path).map_err(|err| format!("Failed to open '{}': {err}", path.display()))
 }
 
+/// Opens an HTTPS URL in the user's default browser.
+pub fn open_https_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") || trimmed.chars().any(char::is_control) {
+        return Err("Only clean https:// URLs can be opened externally.".to_string());
+    }
+    open::that(trimmed).map_err(|err| format!("Failed to open browser: {err}"))
+}
+
 /// Enables or disables launch-on-login autostart (`--minimized`) for the current user.
 ///
 /// When `custom_config` is `Some`, preserves `--config "<path>"` in the HKCU Run value.
@@ -261,6 +270,21 @@ pub fn restore_and_focus_own_window(title: &str) {
     }
 }
 
+/// Finds this process's top-level window matching `title` and hides it (used for `--minimized`
+/// startup on Windows where `winit`/`eframe` may show the viewport after initial creation).
+pub fn hide_own_window(title: &str) -> bool {
+    #[cfg(windows)]
+    {
+        win32::hide_own_window(title)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        false
+    }
+}
+
 /// Resolves the directory containing the current executable.
 pub fn current_exe_dir() -> PathBuf {
     std::env::current_exe()
@@ -291,7 +315,7 @@ mod win32 {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-        IsWindow, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        IsWindow, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
     use windows::core::PCWSTR;
 
@@ -498,24 +522,39 @@ mod win32 {
         false
     }
 
-    pub(super) fn restore_and_focus_own_window(title: &str) {
+    fn find_own_window(title: &str) -> Option<HWND> {
         if title.is_empty() || title.contains('\0') {
-            return;
+            return None;
         }
         let title_wide = to_wide_null(title);
         // SAFETY: `title_wide` is a NUL-terminated UTF-16 string valid for the call.
-        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_wide.as_ptr())) }) else {
-            return;
-        };
+        let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_wide.as_ptr())) }.ok()?;
         if hwnd.is_invalid() {
-            return;
+            return None;
         }
         let mut owner_pid = 0u32;
         // SAFETY: `hwnd` is non-null and `&mut owner_pid` is valid writable memory.
         let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_pid)) };
-        if owner_pid == std::process::id() {
+        (owner_pid == std::process::id()).then_some(hwnd)
+    }
+
+    pub(super) fn restore_and_focus_own_window(title: &str) {
+        if let Some(hwnd) = find_own_window(title) {
             restore_and_focus_window(hwnd.0 as isize);
         }
+    }
+
+    pub(super) fn hide_own_window(title: &str) -> bool {
+        let Some(hwnd) = find_own_window(title) else {
+            return false;
+        };
+        // SAFETY: `hwnd` was returned by `FindWindowW` and verified to belong to this process.
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            // SAFETY: `hwnd` is a valid window owned by this process.
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            return true;
+        }
+        false
     }
 
     pub(super) fn restore_and_focus_window(hwnd: isize) {

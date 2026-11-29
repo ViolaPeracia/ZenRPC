@@ -164,7 +164,9 @@ struct ZenRpcApp {
     mappings_state: MappingsState,
     settings_form: SettingsForm,
     dashboard_note: Option<(String, bool)>,
+    startup_config_warning: Option<String>,
     visible: bool,
+    initial_hide_pending: bool,
     quitting: bool,
     shutdown_sent: bool,
     last_config_version: u64,
@@ -206,8 +208,10 @@ impl ZenRpcApp {
             icons: IconStore::new(icons_dir),
             mappings_state: MappingsState::default(),
             settings_form,
-            dashboard_note: startup_config_error.map(|msg| (msg, true)),
+            dashboard_note: None,
+            startup_config_warning: startup_config_error,
             visible,
+            initial_hide_pending: !visible,
             quitting: false,
             shutdown_sent: false,
             last_config_version,
@@ -317,6 +321,7 @@ impl eframe::App for ZenRpcApp {
             match cmd {
                 UiCommand::ShowWindow => {
                     self.visible = true;
+                    self.initial_hide_pending = false;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -328,6 +333,19 @@ impl eframe::App for ZenRpcApp {
                     self.send_shutdown_once();
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
+            }
+        }
+
+        // Enforce hidden state when launched with `--minimized` (or hidden to tray):
+        // on Windows, `eframe`/`winit` may make the native viewport visible after frame 0
+        // even when `ViewportBuilder::with_visible(false)` was requested.
+        if !self.visible {
+            if self.initial_hide_pending {
+                self.initial_hide_pending = false;
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
+            if crate::platform::hide_own_window("ZenRPC") {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             }
         }
 
@@ -379,6 +397,7 @@ impl eframe::App for ZenRpcApp {
                             crate::platform::is_autostart_enabled(),
                         );
                         self.config = fresh;
+                        self.startup_config_warning = None;
                         self.icons.invalidate_all();
                         self.mappings_state.clear_feedback();
                         if self.pending_manual_reload {
@@ -400,6 +419,26 @@ impl eframe::App for ZenRpcApp {
         }
 
         self.render_top_bar(ui, &snapshot);
+
+        // Persistent corrupt-config banner visible across all tabs until fixed and reloaded.
+        if let Some(warning) = &self.startup_config_warning {
+            Panel::top("zenrpc_startup_warning")
+                .frame(
+                    Frame::new()
+                        .fill(Color32::from_rgb(0x2B, 0x1A, 0x1D))
+                        .inner_margin(Margin::symmetric(theme::SPACE_XL as i8, 8)),
+                )
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(warning)
+                                .font(theme::regular_font(12.0))
+                                .color(theme::STATUS_RED),
+                        )
+                        .wrap(),
+                    );
+                });
+        }
 
         CentralPanel::default()
             .frame(
@@ -440,6 +479,9 @@ impl eframe::App for ZenRpcApp {
                                     self.send_shutdown_once();
                                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                                 }
+                            }
+                            DashboardAction::OpenSettings => {
+                                self.active_tab = ActiveTab::Settings;
                             }
                         }
                     }

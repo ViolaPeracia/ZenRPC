@@ -247,6 +247,43 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
     assert_eq!(query_hits.len(), 1);
     assert_eq!(query_hits[0].process_key, "code.exe");
 
+    // Cross-platform pairs (`firefox` & `firefox.exe`) deduplicate into one row per stem.
+    let firefox_rows: Vec<_> = all_rows
+        .iter()
+        .filter(|r| {
+            r.process_key.eq_ignore_ascii_case("firefox")
+                || r.process_key.eq_ignore_ascii_case("firefox.exe")
+        })
+        .collect();
+    assert_eq!(
+        firefox_rows.len(),
+        1,
+        "platform duplicate stems must collapse to a single row: {firefox_rows:?}"
+    );
+    #[cfg(windows)]
+    assert_eq!(firefox_rows[0].process_key, "firefox.exe");
+
+    // Extensionless custom override ("notepad") must supersede built-in "notepad.exe".
+    let mut notepad_override = BTreeMap::new();
+    notepad_override.insert(
+        "notepad".to_string(),
+        AppMapping {
+            name: "My Notes".to_string(),
+            icon: "notepad".to_string(),
+            detail: "Writing".to_string(),
+        },
+    );
+    let notepad_rows: Vec<_> = build_mapping_rows(&MappingCatalog::new(&notepad_override))
+        .into_iter()
+        .filter(|r| {
+            r.process_key.eq_ignore_ascii_case("notepad")
+                || r.process_key.eq_ignore_ascii_case("notepad.exe")
+        })
+        .collect();
+    assert_eq!(notepad_rows.len(), 1);
+    assert!(notepad_rows[0].is_custom);
+    assert_eq!(notepad_rows[0].process_key, "notepad");
+
     // Pagination checks: normal page, final partial page, out-of-bounds clamp, empty list.
     let items: Vec<usize> = (0..23).collect();
     let (p0, idx0, total) = paginate_slice(&items, 0, 10);
@@ -312,6 +349,25 @@ fn settings_validation_enforces_minimums_and_preserves_large_intervals() {
         form.parse_and_validate(&base).is_err(),
         "reconnect_delay above MAX_INTERVAL_SECS must fail validation"
     );
+
+    // Client ID validation: allow empty or 17-20 digits; reject usernames / short numbers.
+    form.reconnect_delay_text = "10".to_string();
+    form.client_id = "my_discord_username".to_string();
+    assert!(
+        form.parse_and_validate(&base).is_err(),
+        "non-numeric Client ID must fail validation"
+    );
+    form.client_id = "12345".to_string();
+    assert!(
+        form.parse_and_validate(&base).is_err(),
+        "short numeric Client ID must fail validation"
+    );
+    form.client_id = "123456789012345678".to_string();
+    assert!(form.has_unsaved_changes(&base));
+    let valid_cfg = form
+        .parse_and_validate(&base)
+        .expect("18-digit Snowflake Client ID should validate");
+    assert_eq!(valid_cfg.client_id, "123456789012345678");
 }
 
 #[test]

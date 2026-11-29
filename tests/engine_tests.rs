@@ -8,9 +8,12 @@ use tempfile::TempDir;
 use zenrpc::config::{AppConfig, PLACEHOLDER_CLIENT_ID};
 use zenrpc::detector::{ActiveWindow, WindowDetector};
 use zenrpc::engine::{
-    ConnectionStatus, EngineCommand, PresenceEngine, spawn_engine, truncate_utf8,
+    ConnectionStatus, EngineCommand, LOCAL_POLL_INTERVAL_SECS, PresenceEngine, spawn_engine,
+    truncate_utf8,
 };
-use zenrpc::rpc::{ActivityPayload, RpcClient, RpcError, sanitize_discord_field};
+use zenrpc::rpc::{
+    ActivityPayload, RpcClient, RpcError, friendly_ipc_error, sanitize_discord_field,
+};
 
 #[derive(Debug, Default)]
 struct MockRpcState {
@@ -598,6 +601,12 @@ fn valid_reload_config_reconnects_on_new_client_id_and_applies_show_window_title
         last_activity.state, None,
         "show_window_title=false must omit state in ActivityPayload"
     );
+    drop(s);
+    assert_eq!(
+        engine.snapshot().window_title,
+        None,
+        "show_window_title=false must also omit window_title in EngineSnapshot preview"
+    );
 }
 
 #[test]
@@ -778,4 +787,69 @@ fn reconnect_backoff_clamps_extreme_delay_and_backward_clock_jump() {
     engine2.tick_at(40_010);
     assert_eq!(engine2.snapshot().status, ConnectionStatus::Connected);
     assert_eq!(rpc_state2.lock().expect("lock").connect_calls.len(), 2);
+}
+
+#[test]
+fn fast_local_polling_updates_snapshot_immediately_while_respecting_discord_rate_limit() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 7001,
+        process_name: "Code.exe".to_string(),
+        title: "engine.rs".to_string(),
+    }));
+
+    let mut engine = PresenceEngine::new(
+        configured_app("111111111111111111"),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // Local poll delay must stay fast (2s) even though update_interval is 15s.
+    assert_eq!(
+        engine.next_poll_delay(60_000),
+        Duration::from_secs(LOCAL_POLL_INTERVAL_SECS)
+    );
+
+    engine.tick_at(60_000);
+    assert_eq!(rpc_state.lock().expect("lock").activities.len(), 1);
+
+    // Switch app 2 seconds later -> snapshot and start_unix update immediately,
+    // while outbound Discord set_activity waits for the 15s rate limit.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 7002,
+        process_name: "firefox.exe".to_string(),
+        title: "Docs".to_string(),
+    });
+    engine.tick_at(60_002);
+    let snap = engine.snapshot();
+    assert_eq!(snap.app_name.as_deref(), Some("Firefox"));
+    assert_eq!(snap.session_start_unix, Some(60_002));
+    assert_eq!(
+        rpc_state.lock().expect("lock").activities.len(),
+        1,
+        "Discord set_activity must stay rate-limited to update_interval"
+    );
+
+    // Once update_interval (15s) has elapsed -> pushes Firefox with accurate 60_002 timestamp.
+    engine.tick_at(60_015);
+    let s = rpc_state.lock().expect("lock");
+    assert_eq!(s.activities.len(), 2);
+    assert_eq!(s.activities[1].start_timestamp, 60_002);
+    assert_eq!(s.activities[1].large_text.as_deref(), Some("Firefox"));
+}
+
+#[test]
+fn friendly_ipc_error_translates_raw_socket_errors() {
+    let not_running = friendly_ipc_error("failed to connect to IPC socket");
+    assert!(
+        not_running.contains("Discord desktop app is not running"),
+        "unexpected message: {not_running}"
+    );
+    let broken = friendly_ipc_error("The pipe is being closed. (os error 232)");
+    assert!(
+        broken.contains("Lost connection to Discord"),
+        "unexpected message: {broken}"
+    );
 }

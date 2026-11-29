@@ -5,14 +5,19 @@ use egui::{Align, Label, Layout, RichText, Ui};
 use crate::engine::{ConnectionStatus, EngineSnapshot};
 use crate::gui::icons::IconStore;
 use crate::gui::theme;
+use crate::platform;
 
-/// User actions triggered from the Activity tab action bar.
+/// Official Discord Developer Portal URL for creating/obtaining an Application Client ID.
+pub const DISCORD_DEVELOPER_PORTAL_URL: &str = "https://discord.com/developers/applications";
+
+/// User actions triggered from the Activity tab action bar or setup card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DashboardAction {
     ToggleRpc,
     ToggleLock,
     ReloadConfig,
     HideToTray,
+    OpenSettings,
 }
 
 /// Formats an elapsed session duration in seconds as `MM:SS` or `HH:MM:SS`.
@@ -43,90 +48,134 @@ pub fn show(
 ) -> Option<DashboardAction> {
     let mut action = None;
 
+    let is_unconfigured = snapshot.rpc_enabled && snapshot.status == ConnectionStatus::Unconfigured;
+
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
 
-        ui.horizontal_top(|ui| {
-            let icon_fallback = snapshot
-                .app_name
-                .as_deref()
-                .or(snapshot.current_process.as_deref())
-                .unwrap_or("ZenRPC");
-            icons.paint_icon(ui, 72.0, 10, snapshot.icon_key.as_deref(), icon_fallback);
+        if is_unconfigured {
+            ui.horizontal_top(|ui| {
+                icons.paint_icon(ui, 64.0, 10, None, "ZenRPC");
+                ui.add_space(theme::SPACE_LG);
 
-            ui.add_space(theme::SPACE_LG);
-
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
-
-                let heading = primary_card_heading(snapshot);
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
+                    ui.label(
+                        RichText::new("Discord Client ID required")
+                            .font(theme::semibold_font(15.0))
+                            .color(theme::TEXT_PRIMARY),
+                    );
                     ui.add(
                         Label::new(
-                            RichText::new(heading)
-                                .font(theme::semibold_font(15.0))
-                                .color(theme::TEXT_PRIMARY),
+                            RichText::new(
+                                "1. Open the Discord Developer Portal and create or select an application.\n2. Copy the 17–20 digit Application ID from General Information.\n3. Paste it in Settings and click Save changes.",
+                            )
+                            .font(theme::regular_font(12.5))
+                            .color(theme::TEXT_SECONDARY),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(theme::SPACE_SM);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_MD;
+                        if theme::primary_button(ui, "Open Settings").clicked() {
+                            action = Some(DashboardAction::OpenSettings);
+                        }
+                        if theme::quiet_link_button(
+                            ui,
+                            "Open Developer Portal",
+                            theme::ACCENT_BLURPLE,
+                        )
+                        .clicked()
+                        {
+                            let _ = platform::open_https_url(DISCORD_DEVELOPER_PORTAL_URL);
+                        }
+                    });
+                });
+            });
+        } else {
+            ui.horizontal_top(|ui| {
+                let icon_fallback = snapshot
+                    .app_name
+                    .as_deref()
+                    .or(snapshot.current_process.as_deref())
+                    .unwrap_or("ZenRPC");
+                icons.paint_icon(ui, 72.0, 10, snapshot.icon_key.as_deref(), icon_fallback);
+
+                ui.add_space(theme::SPACE_LG);
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
+
+                    let heading = primary_card_heading(snapshot);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(heading)
+                                    .font(theme::semibold_font(15.0))
+                                    .color(theme::TEXT_PRIMARY),
+                            )
+                            .truncate(),
+                        );
+
+                        if snapshot.locked {
+                            ui.add_space(theme::SPACE_XS);
+                            ui.label(
+                                RichText::new("Locked")
+                                    .font(theme::semibold_font(11.5))
+                                    .color(theme::STATUS_RED),
+                            );
+                        }
+                    });
+
+                    let detail = primary_card_detail(snapshot);
+                    ui.add(
+                        Label::new(
+                            RichText::new(detail)
+                                .font(theme::regular_font(13.0))
+                                .color(theme::TEXT_SECONDARY),
                         )
                         .truncate(),
                     );
 
-                    if snapshot.locked {
-                        ui.add_space(theme::SPACE_XS);
-                        ui.label(
-                            RichText::new("Locked")
-                                .font(theme::semibold_font(11.5))
-                                .color(theme::STATUS_RED),
+                    if let Some(title) = snapshot
+                        .window_title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ui.add(
+                            Label::new(
+                                RichText::new(title)
+                                    .font(theme::regular_font(12.5))
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .truncate(),
                         );
                     }
+
+                    if snapshot.rpc_enabled
+                        && let Some(elapsed) =
+                            elapsed_secs_from_start(snapshot.session_start_unix, now_unix)
+                    {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(
+                                RichText::new(format_elapsed_duration(elapsed))
+                                    .font(theme::tabular_font(12.5))
+                                    .color(theme::ACCENT_BLURPLE),
+                            );
+                            ui.label(
+                                RichText::new(" elapsed")
+                                    .font(theme::regular_font(12.0))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                    }
                 });
-
-                let detail = primary_card_detail(snapshot);
-                ui.add(
-                    Label::new(
-                        RichText::new(detail)
-                            .font(theme::regular_font(13.0))
-                            .color(theme::TEXT_SECONDARY),
-                    )
-                    .truncate(),
-                );
-
-                if let Some(title) = snapshot
-                    .window_title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    ui.add(
-                        Label::new(
-                            RichText::new(title)
-                                .font(theme::regular_font(12.5))
-                                .color(theme::TEXT_MUTED),
-                        )
-                        .truncate(),
-                    );
-                }
-
-                if snapshot.rpc_enabled
-                    && let Some(elapsed) =
-                        elapsed_secs_from_start(snapshot.session_start_unix, now_unix)
-                {
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(
-                            RichText::new(format_elapsed_duration(elapsed))
-                                .font(theme::tabular_font(12.5))
-                                .color(theme::ACCENT_BLURPLE),
-                        );
-                        ui.label(
-                            RichText::new(" elapsed")
-                                .font(theme::regular_font(12.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                }
             });
-        });
+        }
 
         if let Some(err) = snapshot
             .last_error
@@ -191,41 +240,45 @@ pub fn show(
 
     ui.add_space(theme::SPACE_MD);
 
-    // Quiet metadata line for current process and transient reload feedback.
-    ui.horizontal(|ui| {
-        if let Some(proc_name) = snapshot
+    // Quiet metadata line for current process (never shares a row with long wrapped notes).
+    if !is_unconfigured
+        && let Some(proc_name) = snapshot
             .current_process
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            let source_label = if snapshot.is_custom_mapping {
-                "Custom mapping"
-            } else {
-                "Default mapping"
-            };
-            ui.label(
+    {
+        let source_label = if snapshot.is_custom_mapping {
+            "Custom mapping"
+        } else {
+            "Default mapping"
+        };
+        ui.add(
+            Label::new(
                 RichText::new(format!("Process: {proc_name}  ({source_label})"))
                     .font(theme::regular_font(11.5))
                     .color(theme::TEXT_MUTED),
-            );
-        }
+            )
+            .truncate(),
+        );
+    }
 
-        if let Some((msg, is_error)) = status_note {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let color = if *is_error {
-                    theme::STATUS_RED
-                } else {
-                    theme::TEXT_MUTED
-                };
-                ui.label(
-                    RichText::new(msg)
-                        .font(theme::regular_font(11.5))
-                        .color(color),
-                );
-            });
-        }
-    });
+    if let Some((msg, is_error)) = status_note {
+        ui.add_space(theme::SPACE_XS);
+        let color = if *is_error {
+            theme::STATUS_RED
+        } else {
+            theme::TEXT_MUTED
+        };
+        ui.add(
+            Label::new(
+                RichText::new(msg)
+                    .font(theme::regular_font(12.0))
+                    .color(color),
+            )
+            .wrap(),
+        );
+    }
 
     action
 }
