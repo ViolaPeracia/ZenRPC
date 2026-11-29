@@ -378,54 +378,36 @@ pub fn toggle_switch(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     response
 }
 
-/// Generates a clean 32x32 RGBA Blurple rounded-square window icon matching the tray icon.
+/// Embedded 512x512 ZenRPC brand mark PNG used for the window icon and First Run setup card.
+pub const APP_LOGO_PNG: &[u8] = include_bytes!("../../assets/logo/zenrpc-icon.png");
+
+/// Decodes the bundled ZenRPC logo PNG into a crisp 32x32 RGBA window/taskbar icon.
 pub fn app_window_icon() -> IconData {
     const SIZE: u32 = 32;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let idx = ((y * SIZE + x) * 4) as usize;
-            let in_rounded_box = inside_rounded_square(x as f32 + 0.5, y as f32 + 0.5, 32.0, 7.0);
-            if !in_rounded_box {
-                continue;
-            }
-
-            // Crisp geometric "Z" mark centered in the 32x32 icon.
-            let xf = x as f32;
-            let yf = y as f32;
-            let is_top_bar = (9.0..=22.0).contains(&xf) && (9.0..=11.5).contains(&yf);
-            let is_bottom_bar = (9.0..=22.0).contains(&xf) && (20.5..=23.0).contains(&yf);
-            let diag_x = 22.0 - (yf - 10.0) * (13.0 / 12.0);
-            let is_diag = (10.0..=22.0).contains(&yf) && (xf - diag_x).abs() <= 1.6;
-
-            if is_top_bar || is_bottom_bar || is_diag {
-                rgba[idx] = 0xFF;
-                rgba[idx + 1] = 0xFF;
-                rgba[idx + 2] = 0xFF;
-                rgba[idx + 3] = 0xFF;
-            } else {
-                rgba[idx] = ACCENT_BLURPLE.r();
-                rgba[idx + 1] = ACCENT_BLURPLE.g();
-                rgba[idx + 2] = ACCENT_BLURPLE.b();
-                rgba[idx + 3] = 0xFF;
-            }
-        }
+    if let Ok(img) = image::load_from_memory_with_format(APP_LOGO_PNG, image::ImageFormat::Png) {
+        let resized = img.resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3);
+        let rgba = resized.to_rgba8().into_raw();
+        return IconData {
+            rgba,
+            width: SIZE,
+            height: SIZE,
+        };
     }
 
+    // Defensive fallback if the embedded PNG somehow failed to decode.
+    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        *pixel = [
+            ACCENT_BLURPLE.r(),
+            ACCENT_BLURPLE.g(),
+            ACCENT_BLURPLE.b(),
+            0xFF,
+        ];
+    }
     IconData {
         rgba,
         width: SIZE,
         height: SIZE,
     }
-}
-
-fn inside_rounded_square(x: f32, y: f32, size: f32, radius: f32) -> bool {
-    let min = radius;
-    let max = size - radius;
-    let cx = x.clamp(min, max);
-    let cy = y.clamp(min, max);
-    let dx = x - cx;
-    let dy = y - cy;
-    dx * dx + dy * dy <= radius * radius
 }

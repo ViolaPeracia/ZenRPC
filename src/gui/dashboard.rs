@@ -55,7 +55,7 @@ pub fn show(
 
         if is_unconfigured {
             ui.horizontal_top(|ui| {
-                icons.paint_icon(ui, 64.0, 10, None, "ZenRPC");
+                icons.paint_app_logo(ui, 64.0, 14);
                 ui.add_space(theme::SPACE_LG);
 
                 ui.vertical(|ui| {

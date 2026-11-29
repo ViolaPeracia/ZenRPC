@@ -1,44 +1,49 @@
-# ZenRPC
+<p align="center">
+  <img src="assets/readme/hero.svg" alt="ZenRPC — Native Rust Discord Rich Presence desktop utility" width="100%">
+</p>
 
-A lightweight native desktop utility written in Rust that detects your focused window and broadcasts it to your Discord profile via Rich Presence.
+<p align="center">
+  <img src="https://img.shields.io/badge/Rust-stable-DEA584?logo=rust&logoColor=white" alt="Rust stable">
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(Linux%20in%20R5)-5865F2" alt="Platform Windows x64">
+  <img src="https://img.shields.io/badge/License-GPL%20v3-blue" alt="GPL-3.0-only">
+</p>
 
-![Rust](https://img.shields.io/badge/Rust-stable-DEA584?logo=rust&logoColor=white)
-![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20(Linux%20in%20R5)-5865F2)
-![License](https://img.shields.io/badge/License-GPL%20v3-blue)
-
-> **Migration Status (`v1-rust`):** ZenRPC is currently migrating from Python `v0.2.1` to a standalone native Rust binary (`v1.0.0-rust`, Windows first). The archived Python version remains available on branch `legacy/python` and tag `v0.2.1-python`.
-
----
-
-## Highlights
-
-- **Single standalone binary:** Download `zenrpc.exe` and run — no Python, virtual environments, or runtime frameworks to install.
-- **Native Rust GUI & System Tray:** Clean dark dashboard built with `egui`/`eframe` alongside a dynamic Blurple/Red system tray icon (`--gui`, `--minimized`, `--tray`, `--headless`).
-- **Resilient Discord reconnect:** Starts cleanly even when Discord is closed and reconnects automatically whenever Discord launches or restarts.
-- **Smart per-app timers & Lock mode:** Resets elapsed time when switching apps, keeps it continuous across tabs/files inside the same app, and locks cleanly onto your active work app without locking onto ZenRPC itself.
-- **151 built-in app rules & extensible custom icons:** Includes 59 pre-normalized 512×512 PNG Discord art assets in `assets/art_assets/` plus a local `icons/` folder so you can add any custom app and preview icon without rebuilding.
+> **Migration Status (`v1-rust`):** ZenRPC has migrated from Python `v0.2.1` to a standalone native Rust binary (`v1.0.0-rust`, Windows x64 first). The archived Python version remains available on branch `legacy/python` and tag `v0.2.1-python`.
 
 ---
 
-## Getting Started (Windows)
+## What ZenRPC Does
+
+ZenRPC runs quietly in your Windows system tray, detects your focused desktop application via Win32 APIs, and publishes it to your Discord profile through local Discord IPC.
+
+- **Single standalone executable:** Run `zenrpc.exe` directly — no Python runtime, virtual environments, Electron, or WebView dependencies.
+- **Native Rust GUI & System Tray:** Matte dark `egui`/`eframe` dashboard with a dynamic Blurple (active) / Coral Red (locked) tray icon and four launch modes (`--gui`, `--minimized`, `--tray`, `--headless`).
+- **Fast local detection + Discord-safe updates:** Polls your active window every **2 seconds** so the dashboard and elapsed timer stay accurate while keeping outbound Discord `set_activity` updates rate-limited to `>= 15` seconds.
+- **Smart per-app timers & Lock-to-self guard:** Resets elapsed time when switching apps, keeps it continuous across tabs or files in the same app, and locks onto your active work app instead of `zenrpc.exe`.
+- **151 built-in app rules & custom PNG previews:** Ships with 59 embedded 512×512 RGBA PNG assets in [`assets/art_assets/`](assets/art_assets/), deduplicated cleanly by host OS in the Mappings table, plus local `icons/` overrides via **Import PNG**.
+- **Resilient & safe by default:** Translates Discord socket errors into clear status messages, reconnects automatically when Discord opens, preserves corrupt `config.json` files without overwriting them, and rolls back Windows Registry autostart changes if saving `config.json` fails.
+
+---
+
+## Quick Start (Windows)
 
 ### 1. Create a Discord Application ID
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and create a **New Application**.
-2. The application name becomes the top line on your Discord activity card (for example, *Workstation* or *Desktop Activity*).
-3. Copy the **Application ID** from *General Information* — this is your `client_id`.
+2. Name the application (this appears as the top heading on your Discord activity card, e.g., *Workstation* or *Desktop Activity*).
+3. Copy the 17–20 digit **Application ID** from **General Information**.
 
 ### 2. Upload Art Assets (for App Icons on Discord)
 
-Discord only renders Rich Presence icons uploaded to your own Application ID:
+Discord only renders Rich Presence images uploaded under your own Application ID:
 
 1. In the Developer Portal, open **Rich Presence → Art Assets → Add Image(s)**.
-2. Upload the 512×512 PNG files from [`assets/art_assets/`](assets/art_assets/) keeping each file's base name as the Asset Name (for example, `vscode.png` → `vscode`, `chrome.png` → `chrome`).
+2. Upload the 512×512 PNG files from [`assets/art_assets/`](assets/art_assets/), keeping each base filename as its Asset Name (for example, `vscode.png` → `vscode`, `chrome.png` → `chrome`).
 3. Click **Save Changes** (Discord CDN propagation typically takes 2–10 minutes).
 
 ### 3. Run ZenRPC
 
-- **Release binary (when `v1.0.0-rust` ships):** Download `zenrpc.exe` from GitHub Releases and double-click it.
+- **Prebuilt release (when `v1.0.0-rust` ships):** Download `zenrpc.exe` from GitHub Releases and double-click it. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
 - **Build from source:**
   ```powershell
   cargo build --release
@@ -60,20 +65,22 @@ zenrpc.exe --tray
 # Headless background mode (no GUI or tray)
 zenrpc.exe --headless
 
-# Use a specific configuration file
+# Use a specific configuration file (relative paths are canonicalized for autostart)
 zenrpc.exe --config C:\path\to\config.json
 ```
 
+All four modes share a per-config single-instance lock: relaunching against the same `config.json` brings an existing GUI window to the front or exits cleanly if a tray/headless instance already owns that config.
+
 ### Measured Windows Footprint (`v1.0.0-rust`)
 
-Single stripped release executable (`zenrpc.exe`, including all 59 embedded art assets and Vietnamese fonts): **10.36 MB** (`10,867,712` bytes).
+Single stripped release executable (`zenrpc.exe`, including the embedded Windows `.ico` icon, all 59 art assets, and bundled Vietnamese fonts): **~10.9 MB**.
 
 | Launch Mode | Working Set | Private Bytes | Notes |
 | :--- | :---: | :---: | :--- |
 | `--headless` | ~9.3 MB | ~2.2 MB | Background daemon only, no tray or GPU context |
 | `--tray` | ~10.3 MB | ~2.3 MB | Lightweight system tray mode without GUI/OpenGL |
-| `--minimized` | ~91.6 MB | ~140.8 MB | GUI + tray initialized hidden (includes Windows OpenGL driver context) |
-| `--gui` | ~113.2 MB | ~155.5 MB | Active native `egui`/`eframe` dashboard + system tray |
+| `--minimized` | ~92–97 MB | ~141 MB | GUI + tray initialized hidden (Windows trims idle WS over time) |
+| `--gui` | ~104–113 MB | ~155 MB | Active native `egui`/`eframe` dashboard + system tray |
 
 ---
 
@@ -88,7 +95,7 @@ Example minimal `config.json`:
 
 ```json
 {
-  "client_id": "YOUR_CLIENT_ID_HERE",
+  "client_id": "123456789012345678",
   "update_interval": 15,
   "reconnect_delay": 30,
   "show_window_title": true,
@@ -105,18 +112,18 @@ Example minimal `config.json`:
 }
 ```
 
-- Built-in rules (`data/default_mappings.json`) stay embedded in the binary; `config.json` only stores your settings and custom overrides.
-- Matching is case-insensitive and `.exe`-agnostic, with your custom rules taking priority over built-in defaults.
-- **Custom app preview icons:** Drop `<icon_key>.png` into the `icons/` folder next to `config.json` (or click **Import PNG** in the Mapping Manager) to see your custom icon inside the ZenRPC dashboard preview as well as on Discord.
-- `update_interval` is automatically clamped to at least `15` seconds to respect Discord's Rich Presence rate limit.
+- Built-in rules (`data/default_mappings.json`) stay embedded in `zenrpc.exe`; `config.json` only stores your settings and custom overrides.
+- Matching is case-insensitive and `.exe`-agnostic, with your custom mappings taking priority over built-in defaults.
+- **Custom preview icons:** Click **Import PNG** in the Mapping modal (or place `<icon_key>.png` inside the `icons/` folder next to `config.json`). **Import PNG** updates the local ZenRPC preview only (validated for PNG signature, `<= 4 MB`, and `<= 4096×4096` header dimensions); upload the same key to Discord Developer Portal for Discord to display it.
+- Timing bounds are clamped safely in `src/config.rs`: `update_interval` in `15..=86400` seconds and `reconnect_delay` in `5..=86400` seconds.
 
 ---
 
-## Development & Documentation
+## Documentation & Contributing
 
-- **[AGENTS.md](AGENTS.md):** Engineering rules, module boundaries, UI anti-slop guardrails, and verification gates for AI agents and contributors.
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):** Actor concurrency model, channels, config safety, and 3-tier icon pipeline.
-- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md):** Local Rust toolchain setup, offline tests, and adding built-in apps.
+- **[AGENTS.md](AGENTS.md):** Engineering constraints, module map, UI guardrails, and verification gates.
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):** Actor concurrency model, decoupled polling, config/Registry safety, and 3-tier icon pipeline.
+- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md):** Local Rust toolchain setup, offline tests (`70` passing), logo/icon resources, and adding built-in apps.
 - **[docs/ROADMAP.md](docs/ROADMAP.md):** Rust migration milestones (`R0`–`R5`, including the follow-up Linux port).
 
 ---

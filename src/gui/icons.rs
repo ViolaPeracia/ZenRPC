@@ -304,6 +304,29 @@ impl IconStore {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Paints the bundled ZenRPC brand logo (cached as a GPU texture once).
+    pub fn paint_app_logo(&mut self, ui: &mut Ui, size: f32, corner_radius: u8) {
+        const LOGO_CACHE_KEY: &str = "__zenrpc_app_logo__";
+        let texture = if let Some(cached) = self.textures.get(LOGO_CACHE_KEY) {
+            cached.clone()
+        } else {
+            let loaded = load_texture_from_png_bytes(ui.ctx(), theme::APP_LOGO_PNG, LOGO_CACHE_KEY);
+            self.textures
+                .insert(LOGO_CACHE_KEY.to_string(), loaded.clone());
+            loaded
+        };
+
+        if let Some(tex) = texture {
+            ui.add(
+                Image::from_texture(&tex)
+                    .fit_to_exact_size(Vec2::splat(size))
+                    .corner_radius(CornerRadius::same(corner_radius)),
+            );
+        } else {
+            paint_monogram_tile(ui, size, corner_radius, "ZR");
+        }
+    }
+
     /// Paints a square rounded preview icon using 3-tier resolution.
     ///
     /// Checks the in-memory texture cache first so repainting never hits the filesystem on
