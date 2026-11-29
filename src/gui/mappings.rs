@@ -5,8 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, CornerRadius, Frame, Id, Key, Label, Layout, Margin, Modal, RichText, Stroke,
-    TextEdit, Ui, Vec2,
+    Align, Align2, CornerRadius, Frame, Id, Key, Label, Layout, Margin, Modal, RichText,
+    ScrollArea, Stroke, TextEdit, Ui, Vec2, scroll_area::ScrollBarVisibility,
 };
 
 use crate::config::{AppConfig, AppMapping};
@@ -329,6 +329,10 @@ impl MappingsState {
         let mut key_to_remove: Option<String> = None;
         let mut next_pending_remove: Option<Option<String>> = None;
 
+        // Reserve space for the sticky pagination footer so it stays visible even at min height (480px).
+        let footer_reserve = 46.0;
+        let table_budget_h = (ui.available_height() - footer_reserve).max(120.0);
+
         // Flat bordered table surface (Level 1 — no card-in-card nesting).
         Frame::new()
             .fill(theme::BG_SURFACE)
@@ -339,13 +343,14 @@ impl MappingsState {
                 theme::SPACE_SM as i8,
             ))
             .show(ui, |ui| {
-                let total_w = ui.available_width().max(540.0);
+                // Keep header and scrollable row columns aligned even when the solid scrollbar gutter appears.
+                let total_w = (ui.available_width() - 16.0).max(520.0);
                 let col_proc = (total_w * 0.24).max(130.0);
                 let col_name = (total_w * 0.22).max(115.0);
                 let col_source = 64.0;
                 let col_actions = 114.0;
                 let col_detail =
-                    (total_w - col_proc - col_name - col_source - col_actions - 32.0).max(100.0);
+                    (total_w - col_proc - col_name - col_source - col_actions - 32.0).max(96.0);
 
                 // Table header row (sentence case, muted 11.5px).
                 ui.horizontal(|ui| {
@@ -392,162 +397,175 @@ impl MappingsState {
                 ui.add_space(theme::SPACE_XS);
                 theme::hairline_divider(ui);
 
-                if page_rows.is_empty() {
-                    ui.add_space(theme::SPACE_XL);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("No mappings match the current filter.")
-                                .font(theme::regular_font(13.0))
-                                .color(theme::TEXT_MUTED),
-                        );
-                    });
-                    ui.add_space(theme::SPACE_XL);
-                } else {
-                    for (idx, row) in page_rows.iter().enumerate() {
-                        if idx > 0 {
-                            theme::hairline_divider(ui);
-                        }
+                let rows_max_h = (table_budget_h - 52.0).max(80.0);
+                ScrollArea::vertical()
+                    .id_salt("zenrpc_mappings_rows")
+                    .max_height(rows_max_h)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                        if page_rows.is_empty() {
+                            ui.add_space(theme::SPACE_XL);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("No mappings match the current filter.")
+                                        .font(theme::regular_font(13.0))
+                                        .color(theme::TEXT_MUTED),
+                                );
+                            });
+                            ui.add_space(theme::SPACE_XL);
+                        } else {
+                            for (idx, row) in page_rows.iter().enumerate() {
+                                if idx > 0 {
+                                    theme::hairline_divider(ui);
+                                }
 
-                        ui.add_space(theme::SPACE_XS);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-
-                            fixed_col(ui, col_proc, |ui| {
+                                ui.add_space(theme::SPACE_XS);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                                    let icon_fallback = if row.mapping.name.trim().is_empty() {
-                                        row.process_key.as_str()
-                                    } else {
-                                        row.mapping.name.as_str()
-                                    };
-                                    icons.paint_icon(
-                                        ui,
-                                        20.0,
-                                        4,
-                                        (!row.mapping.icon.trim().is_empty())
-                                            .then_some(row.mapping.icon.as_str()),
-                                        icon_fallback,
-                                    );
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&row.process_key)
-                                                .font(theme::regular_font(13.0))
-                                                .color(theme::TEXT_PRIMARY),
-                                        )
-                                        .truncate(),
-                                    );
-                                });
-                            });
 
-                            fixed_col(ui, col_name, |ui| {
-                                let name_text = if row.mapping.name.trim().is_empty() {
-                                    "—"
-                                } else {
-                                    row.mapping.name.as_str()
-                                };
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(name_text)
-                                            .font(theme::regular_font(13.0))
-                                            .color(theme::TEXT_PRIMARY),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-
-                            fixed_col(ui, col_detail, |ui| {
-                                let detail_text = if row.mapping.detail.trim().is_empty() {
-                                    "—"
-                                } else {
-                                    row.mapping.detail.as_str()
-                                };
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(detail_text)
-                                            .font(theme::regular_font(12.5))
-                                            .color(theme::TEXT_SECONDARY),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-
-                            fixed_col(ui, col_source, |ui| {
-                                let (label, color) = if row.is_custom {
-                                    ("Custom", theme::TEXT_PRIMARY)
-                                } else {
-                                    ("Default", theme::TEXT_MUTED)
-                                };
-                                ui.label(
-                                    RichText::new(label)
-                                        .font(theme::regular_font(11.5))
-                                        .color(color),
-                                );
-                            });
-
-                            fixed_col(ui, col_actions, |ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                                    let is_confirming = self
-                                        .pending_remove_key
-                                        .as_deref()
-                                        .is_some_and(|k| k == row.process_key);
-                                    if row.is_custom {
-                                        if is_confirming {
-                                            if theme::quiet_link_button(
+                                    fixed_col(ui, col_proc, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                            let icon_fallback =
+                                                if row.mapping.name.trim().is_empty() {
+                                                    row.process_key.as_str()
+                                                } else {
+                                                    row.mapping.name.as_str()
+                                                };
+                                            icons.paint_icon(
                                                 ui,
-                                                "Cancel",
-                                                theme::TEXT_MUTED,
-                                            )
-                                            .clicked()
-                                            {
-                                                next_pending_remove = Some(None);
-                                            }
-                                            if theme::quiet_link_button(
-                                                ui,
-                                                "Confirm",
-                                                theme::STATUS_RED,
-                                            )
-                                            .clicked()
-                                            {
-                                                key_to_remove = Some(row.process_key.clone());
-                                                next_pending_remove = Some(None);
-                                            }
+                                                20.0,
+                                                4,
+                                                (!row.mapping.icon.trim().is_empty())
+                                                    .then_some(row.mapping.icon.as_str()),
+                                                icon_fallback,
+                                            );
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(&row.process_key)
+                                                        .font(theme::regular_font(13.0))
+                                                        .color(theme::TEXT_PRIMARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
+
+                                    fixed_col(ui, col_name, |ui| {
+                                        let name_text = if row.mapping.name.trim().is_empty() {
+                                            "—"
                                         } else {
-                                            if theme::quiet_link_button(
-                                                ui,
-                                                "Remove",
-                                                theme::STATUS_RED,
+                                            row.mapping.name.as_str()
+                                        };
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(name_text)
+                                                    .font(theme::regular_font(13.0))
+                                                    .color(theme::TEXT_PRIMARY),
                                             )
-                                            .clicked()
-                                            {
-                                                next_pending_remove =
-                                                    Some(Some(row.process_key.clone()));
-                                            }
-                                            if theme::quiet_link_button(
-                                                ui,
-                                                "Edit",
-                                                theme::TEXT_SECONDARY,
+                                            .truncate(),
+                                        );
+                                    });
+
+                                    fixed_col(ui, col_detail, |ui| {
+                                        let detail_text = if row.mapping.detail.trim().is_empty() {
+                                            "—"
+                                        } else {
+                                            row.mapping.detail.as_str()
+                                        };
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(detail_text)
+                                                    .font(theme::regular_font(12.5))
+                                                    .color(theme::TEXT_SECONDARY),
                                             )
-                                            .clicked()
-                                            {
-                                                row_to_edit = Some(row.clone());
-                                            }
-                                        }
-                                    } else if theme::quiet_link_button(
-                                        ui,
-                                        "Edit",
-                                        theme::TEXT_SECONDARY,
-                                    )
-                                    .clicked()
-                                    {
-                                        row_to_edit = Some(row.clone());
-                                    }
+                                            .truncate(),
+                                        );
+                                    });
+
+                                    fixed_col(ui, col_source, |ui| {
+                                        let (label, color) = if row.is_custom {
+                                            ("Custom", theme::TEXT_PRIMARY)
+                                        } else {
+                                            ("Default", theme::TEXT_MUTED)
+                                        };
+                                        ui.label(
+                                            RichText::new(label)
+                                                .font(theme::regular_font(11.5))
+                                                .color(color),
+                                        );
+                                    });
+
+                                    fixed_col(ui, col_actions, |ui| {
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                                let is_confirming = self
+                                                    .pending_remove_key
+                                                    .as_deref()
+                                                    .is_some_and(|k| k == row.process_key);
+                                                if row.is_custom {
+                                                    if is_confirming {
+                                                        if theme::quiet_link_button(
+                                                            ui,
+                                                            "Cancel",
+                                                            theme::TEXT_MUTED,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            next_pending_remove = Some(None);
+                                                        }
+                                                        if theme::quiet_link_button(
+                                                            ui,
+                                                            "Confirm",
+                                                            theme::STATUS_RED,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            key_to_remove =
+                                                                Some(row.process_key.clone());
+                                                            next_pending_remove = Some(None);
+                                                        }
+                                                    } else {
+                                                        if theme::quiet_link_button(
+                                                            ui,
+                                                            "Remove",
+                                                            theme::STATUS_RED,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            next_pending_remove =
+                                                                Some(Some(row.process_key.clone()));
+                                                        }
+                                                        if theme::quiet_link_button(
+                                                            ui,
+                                                            "Edit",
+                                                            theme::TEXT_SECONDARY,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            row_to_edit = Some(row.clone());
+                                                        }
+                                                    }
+                                                } else if theme::quiet_link_button(
+                                                    ui,
+                                                    "Edit",
+                                                    theme::TEXT_SECONDARY,
+                                                )
+                                                .clicked()
+                                                {
+                                                    row_to_edit = Some(row.clone());
+                                                }
+                                            },
+                                        );
+                                    });
                                 });
-                            });
-                        });
-                        ui.add_space(theme::SPACE_XS);
-                    }
-                }
+                                ui.add_space(theme::SPACE_XS);
+                            }
+                        }
+                    });
             });
 
         ui.add_space(theme::SPACE_MD);

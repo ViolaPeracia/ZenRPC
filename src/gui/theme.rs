@@ -141,6 +141,21 @@ pub fn apply_theme(ctx: &Context) {
     style.spacing.window_margin = Margin::same(SPACE_XL as i8);
     style.spacing.indent = SPACE_LG;
 
+    // Solid (non-floating) slim scrollbar: reserves its own right gutter so it never
+    // overlaps toggle switches, inputs, or row action links when the window is resized.
+    let mut scroll = egui::style::ScrollStyle::solid();
+    scroll.bar_width = 6.0;
+    scroll.bar_inner_margin = 8.0;
+    scroll.bar_outer_margin = 2.0;
+    scroll.handle_min_length = 24.0;
+    scroll.dormant_handle_opacity = 0.35;
+    scroll.active_handle_opacity = 0.65;
+    scroll.interact_handle_opacity = 0.85;
+    scroll.dormant_background_opacity = 0.0;
+    scroll.active_background_opacity = 0.12;
+    scroll.interact_background_opacity = 0.22;
+    style.spacing.scroll = scroll;
+
     let mut visuals = Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_SURFACE;

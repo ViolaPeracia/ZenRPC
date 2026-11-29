@@ -136,18 +136,16 @@ impl SettingsForm {
         let mut updated_config = None;
         let mut edited = false;
 
-        // Reserve space at the bottom so Save changes and feedback stay visible at 760x540.
+        // Reserve space at the bottom so Save changes and feedback stay visible at all window sizes.
         let footer_reserve = 74.0;
-        let scroll_max_height = (ui.available_height() - footer_reserve).max(160.0);
+        let scroll_max_height = (ui.available_height() - footer_reserve).max(140.0);
 
         ScrollArea::vertical()
+            .id_salt("zenrpc_settings_body")
             .max_height(scroll_max_height)
             .auto_shrink([false, false])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
-                // Leave a small right inset so right-aligned controls don't collide with the scrollbar.
-                ui.set_max_width((ui.available_width() - 12.0).max(320.0));
-
                 // Section 1: Discord
                 section_heading(ui, "Discord");
                 ui.add_space(theme::SPACE_SM);

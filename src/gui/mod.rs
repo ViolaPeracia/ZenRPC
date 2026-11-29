@@ -92,7 +92,7 @@ pub fn run_gui(opts: GuiLaunchOptions) -> Result<(), String> {
 
     let viewport = ViewportBuilder::default()
         .with_title("ZenRPC")
-        .with_inner_size([760.0, 540.0])
+        .with_inner_size([780.0, 600.0])
         .with_min_inner_size([700.0, 480.0])
         .with_visible(!start_minimized)
         .with_icon(Arc::new(theme::app_window_icon()));
