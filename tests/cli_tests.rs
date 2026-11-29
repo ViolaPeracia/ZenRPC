@@ -62,6 +62,21 @@ fn format_autostart_command_quotes_paths_with_spaces_and_strips_verbatim_prefix(
         format_autostart_command(spaced, Some(custom_cfg)),
         "\"C:\\Program Files\\ZenRPC\\zenrpc.exe\" --minimized --config \"D:\\My Configs\\work profile.json\""
     );
+
+    // Relative --config paths must be resolved to an absolute path for Windows login autostart.
+    let relative_cfg = Path::new("portable.json");
+    let rel_cmd = format_autostart_command(spaced, Some(relative_cfg));
+    let expected_suffix = "portable.json\"";
+    assert!(rel_cmd.ends_with(expected_suffix), "cmd={rel_cmd}");
+    let extracted_cfg = rel_cmd
+        .split("--config \"")
+        .nth(1)
+        .and_then(|s| s.strip_suffix('"'))
+        .expect("autostart command should include quoted --config path");
+    assert!(
+        Path::new(extracted_cfg).is_absolute(),
+        "autostart --config path must be absolute, got '{extracted_cfg}'"
+    );
 }
 
 #[test]

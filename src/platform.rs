@@ -85,15 +85,56 @@ pub fn attach_parent_console() {
     }
 }
 
+/// Strips the Windows verbatim path prefix (`\\?\`) if present.
+fn strip_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+/// Resolves a `--config` override path into a canonical absolute path (stripping `\\?\`)
+/// so Windows autostart commands work reliably regardless of login working directory.
+pub fn canonicalize_config_path(path: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name())
+            && !parent.as_os_str().is_empty()
+            && let Ok(canon_parent) = std::fs::canonicalize(parent)
+        {
+            return canon_parent.join(file_name);
+        }
+        if path.is_relative()
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            let joined = cwd.join(path);
+            if let Ok(canon) = std::fs::canonicalize(&joined) {
+                return canon;
+            }
+            if let (Some(parent), Some(file_name)) = (joined.parent(), joined.file_name())
+                && let Ok(canon_parent) = std::fs::canonicalize(parent)
+            {
+                return canon_parent.join(file_name);
+            }
+            return joined;
+        }
+        path.to_path_buf()
+    });
+    PathBuf::from(strip_verbatim_prefix(&resolved))
+}
+
 /// Formats the Windows Run-key command line (`"<exe_path>" --minimized [--config "<path>"]`)
-/// with safe quoting.
+/// with safe quoting, converting relative `--config` paths to absolute paths.
 pub fn format_autostart_command(exe_path: &Path, custom_config: Option<&Path>) -> String {
-    let raw_exe = exe_path.to_string_lossy();
-    let cleaned_exe = raw_exe.strip_prefix(r"\\?\").unwrap_or(&raw_exe);
+    let cleaned_exe = strip_verbatim_prefix(exe_path);
     match custom_config {
         Some(cfg_path) if !cfg_path.as_os_str().is_empty() => {
-            let raw_cfg = cfg_path.to_string_lossy();
-            let cleaned_cfg = raw_cfg.strip_prefix(r"\\?\").unwrap_or(&raw_cfg);
+            let abs_cfg = if cfg_path.is_relative() {
+                canonicalize_config_path(cfg_path)
+            } else {
+                PathBuf::from(strip_verbatim_prefix(cfg_path))
+            };
+            let cleaned_cfg = strip_verbatim_prefix(&abs_cfg);
             format!("\"{cleaned_exe}\" --minimized --config \"{cleaned_cfg}\"")
         }
         _ => format!("\"{cleaned_exe}\" --minimized"),
@@ -245,6 +286,35 @@ pub fn is_autostart_enabled() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// Reads the raw Windows Run-key command string for ZenRPC, if present.
+pub fn read_autostart_command() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win32::read_autostart_command()
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Restores the Windows Run-key command to a previously captured value (or deletes it if `None`).
+///
+/// Used to roll back Registry modifications if persisting `config.json` fails afterward.
+pub fn restore_autostart_command(previous: Option<&str>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win32::restore_autostart_command(previous)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = previous;
+        Ok(())
     }
 }
 
@@ -690,7 +760,91 @@ mod win32 {
         }
     }
 
-    pub(super) fn is_autostart_enabled() -> bool {
+    pub(super) fn restore_autostart_command(previous: Option<&str>) -> Result<(), String> {
+        let subkey_wide = to_wide_null(RUN_SUBKEY);
+        let value_wide = to_wide_null(RUN_VALUE_NAME);
+
+        match previous {
+            Some(cmd) => {
+                if cmd.contains('\0') {
+                    return Err("Autostart command contains invalid NUL character".to_string());
+                }
+                let mut hkey = HKEY::default();
+                // SAFETY: `subkey_wide` is NUL-terminated UTF-16 and `&mut hkey` is writable.
+                let status = unsafe {
+                    RegCreateKeyExW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(subkey_wide.as_ptr()),
+                        None,
+                        PCWSTR::null(),
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_SET_VALUE,
+                        None,
+                        &mut hkey,
+                        None,
+                    )
+                };
+                if status != ERROR_SUCCESS {
+                    return Err(format!("RegCreateKeyExW failed with error {}", status.0));
+                }
+                let key = OwnedRegKey(hkey);
+
+                let cmd_bytes: Vec<u8> = to_wide_null(cmd)
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+
+                // SAFETY: `key.0` is open with `KEY_SET_VALUE`, `value_wide` is NUL-terminated,
+                // and `cmd_bytes` contains NUL-terminated UTF-16LE bytes.
+                let set_status = unsafe {
+                    RegSetValueExW(
+                        key.0,
+                        PCWSTR(value_wide.as_ptr()),
+                        None,
+                        REG_SZ,
+                        Some(&cmd_bytes),
+                    )
+                };
+                if set_status != ERROR_SUCCESS {
+                    return Err(format!("RegSetValueExW failed with error {}", set_status.0));
+                }
+                Ok(())
+            }
+            None => {
+                let mut hkey = HKEY::default();
+                // SAFETY: `subkey_wide` is NUL-terminated UTF-16 and `&mut hkey` is writable.
+                let status = unsafe {
+                    RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(subkey_wide.as_ptr()),
+                        None,
+                        KEY_SET_VALUE,
+                        &mut hkey,
+                    )
+                };
+                if status == ERROR_FILE_NOT_FOUND {
+                    return Ok(());
+                }
+                if status != ERROR_SUCCESS {
+                    return Err(format!("RegOpenKeyExW failed with error {}", status.0));
+                }
+                let key = OwnedRegKey(hkey);
+
+                // SAFETY: `key.0` is open with `KEY_SET_VALUE` and `value_wide` is NUL-terminated.
+                let del_status = unsafe { RegDeleteValueW(key.0, PCWSTR(value_wide.as_ptr())) };
+                if del_status == ERROR_SUCCESS || del_status == ERROR_FILE_NOT_FOUND {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "RegDeleteValueW failed with error {}",
+                        del_status.0
+                    ))
+                }
+            }
+        }
+    }
+
+    pub(super) fn read_autostart_command() -> Option<String> {
         let subkey_wide = to_wide_null(RUN_SUBKEY);
         let value_wide = to_wide_null(RUN_VALUE_NAME);
         let mut hkey = HKEY::default();
@@ -706,7 +860,7 @@ mod win32 {
             )
         };
         if status != ERROR_SUCCESS {
-            return false;
+            return None;
         }
         let key = OwnedRegKey(hkey);
 
@@ -715,7 +869,7 @@ mod win32 {
 
         // SAFETY: `key.0` is open with `KEY_QUERY_VALUE`, `value_wide` is NUL-terminated,
         // and querying with `lpdata = None` only writes the type and required byte length.
-        let query_status = unsafe {
+        let query_len = unsafe {
             RegQueryValueExW(
                 key.0,
                 PCWSTR(value_wide.as_ptr()),
@@ -725,6 +879,39 @@ mod win32 {
                 Some(&mut size_bytes),
             )
         };
-        query_status == ERROR_SUCCESS && value_type == REG_SZ && size_bytes > 2
+        if query_len != ERROR_SUCCESS || value_type != REG_SZ || size_bytes < 2 {
+            return None;
+        }
+
+        let mut buf = vec![0u8; size_bytes as usize];
+        // SAFETY: `buf` has length `size_bytes` and is writable for `RegQueryValueExW`.
+        let query_data = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(value_wide.as_ptr()),
+                None,
+                Some(&mut value_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size_bytes),
+            )
+        };
+        if query_data != ERROR_SUCCESS || value_type != REG_SZ {
+            return None;
+        }
+
+        let valid_len = (size_bytes as usize).min(buf.len());
+        let wide: Vec<u16> = buf[..valid_len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .take_while(|&ch| ch != 0)
+            .collect();
+        let decoded = String::from_utf16_lossy(&wide);
+        (!decoded.is_empty()).then_some(decoded)
+    }
+
+    pub(super) fn is_autostart_enabled() -> bool {
+        read_autostart_command().is_some()
     }
 }

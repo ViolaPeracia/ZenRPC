@@ -55,10 +55,9 @@ enum ActiveTab {
     Settings,
 }
 
-/// Validates existing on-disk JSON before atomically writing `cfg`.
-///
-/// Refuses to overwrite a corrupt `config.json` with `{}` or partial state.
-pub fn save_config_safely(cfg: &AppConfig, config_path: &Path) -> Result<(), String> {
+/// Verifies that an existing `config.json` on disk is valid JSON before allowing writes or
+/// side-effecting Registry updates.
+pub fn verify_config_not_corrupt(config_path: &Path) -> Result<(), String> {
     if config_path.exists() {
         match load_config(config_path) {
             Ok(_) => {}
@@ -72,7 +71,14 @@ pub fn save_config_safely(cfg: &AppConfig, config_path: &Path) -> Result<(), Str
             }
         }
     }
+    Ok(())
+}
 
+/// Validates existing on-disk JSON before atomically writing `cfg`.
+///
+/// Refuses to overwrite a corrupt `config.json` with `{}` or partial state.
+pub fn save_config_safely(cfg: &AppConfig, config_path: &Path) -> Result<(), String> {
+    verify_config_not_corrupt(config_path)?;
     save_config_atomic(cfg, config_path).map_err(|err| format!("Failed to save config.json: {err}"))
 }
 

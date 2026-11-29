@@ -10,11 +10,22 @@ use egui::{
 
 use crate::config::{
     AppConfig, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS,
-    icons_dir_for_config, is_valid_discord_client_id,
+    PLACEHOLDER_CLIENT_ID, icons_dir_for_config, is_valid_discord_client_id,
 };
 use crate::gui::dashboard::DISCORD_DEVELOPER_PORTAL_URL;
-use crate::gui::{save_config_safely, theme};
+use crate::gui::{save_config_safely, theme, verify_config_not_corrupt};
 use crate::platform;
+
+/// Treats the legacy Python placeholder (`YOUR_CLIENT_ID_HERE`) as an empty Client ID
+/// so migrated users can save other Settings without hitting validation errors.
+fn normalize_client_id_input(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed == PLACEHOLDER_CLIENT_ID {
+        ""
+    } else {
+        trimmed
+    }
+}
 
 /// Editable form backing the Settings tab.
 #[derive(Debug, Clone)]
@@ -40,7 +51,7 @@ impl SettingsForm {
     /// Initializes form fields from an active [`AppConfig`] with an explicit OS autostart state.
     pub fn from_config_with_autostart(cfg: &AppConfig, start_on_login: bool) -> Self {
         Self {
-            client_id: cfg.client_id.clone(),
+            client_id: normalize_client_id_input(&cfg.client_id).to_string(),
             update_interval_text: cfg.update_interval.to_string(),
             reconnect_delay_text: cfg.reconnect_delay.to_string(),
             clear_on_idle: cfg.clear_on_idle,
@@ -61,7 +72,8 @@ impl SettingsForm {
 
     /// Returns `true` when any editable field differs from `current_config` or saved autostart state.
     pub fn has_unsaved_changes(&self, current_config: &AppConfig) -> bool {
-        self.client_id.trim() != current_config.client_id.trim()
+        normalize_client_id_input(&self.client_id)
+            != normalize_client_id_input(&current_config.client_id)
             || self.update_interval_text.trim() != current_config.update_interval.to_string()
             || self.reconnect_delay_text.trim() != current_config.reconnect_delay.to_string()
             || self.clear_on_idle != current_config.clear_on_idle
@@ -73,7 +85,7 @@ impl SettingsForm {
     /// Validates form fields and builds an updated [`AppConfig`], preserving values > 120s
     /// up to [`MAX_INTERVAL_SECS`].
     pub fn parse_and_validate(&self, base: &AppConfig) -> Result<AppConfig, String> {
-        let trimmed_client_id = self.client_id.trim();
+        let trimmed_client_id = normalize_client_id_input(&self.client_id);
         if !trimmed_client_id.is_empty() && !is_valid_discord_client_id(trimmed_client_id) {
             return Err(
                 "Client ID must be a 17–20 digit Application ID from Discord Developer Portal (or leave blank)."
@@ -283,33 +295,69 @@ impl SettingsForm {
             if theme::primary_button(ui, "Save changes").clicked() {
                 match self.parse_and_validate(current_config) {
                     Ok(mut next_cfg) => {
-                        // Sync Windows Registry autostart BEFORE persisting config.json so
-                        // a registry failure never leaves start_on_login saved as enabled.
-                        let autostart_warning =
-                            sync_autostart(next_cfg.start_on_login, custom_config_override);
-                        if autostart_warning.is_some() {
-                            let actual = platform::is_autostart_enabled();
-                            next_cfg.start_on_login = actual;
-                            self.start_on_login = actual;
-                        }
+                        // Fail fast on corrupt config.json BEFORE touching the Windows Registry.
+                        if let Err(err) = verify_config_not_corrupt(config_path) {
+                            self.feedback = Some((err, true));
+                        } else {
+                            let prev_registry_cmd = platform::read_autostart_command();
+                            let desired_cmd = std::env::current_exe().ok().map(|exe| {
+                                platform::format_autostart_command(&exe, custom_config_override)
+                            });
+                            let needs_registry_update = if next_cfg.start_on_login {
+                                prev_registry_cmd.as_deref() != desired_cmd.as_deref()
+                            } else {
+                                prev_registry_cmd.is_some()
+                            };
 
-                        match save_config_safely(&next_cfg, config_path) {
-                            Ok(()) => {
-                                self.client_id = next_cfg.client_id.clone();
-                                self.update_interval_text = next_cfg.update_interval.to_string();
-                                self.reconnect_delay_text = next_cfg.reconnect_delay.to_string();
-                                self.saved_autostart = next_cfg.start_on_login;
-                                self.feedback = match autostart_warning {
-                                    Some(warn) => Some((
-                                        format!("Settings saved, but autostart failed: {warn}"),
-                                        true,
-                                    )),
-                                    None => Some(("Settings saved.".to_string(), false)),
-                                };
-                                updated_config = Some(next_cfg);
-                            }
-                            Err(err) => {
-                                self.feedback = Some((err, true));
+                            // Sync Registry before saving so Registry failures never persist
+                            // `start_on_login: true`, and roll back Registry if saving config fails.
+                            let mut registry_modified = false;
+                            let autostart_warning = if needs_registry_update {
+                                match sync_autostart(
+                                    next_cfg.start_on_login,
+                                    custom_config_override,
+                                ) {
+                                    None => {
+                                        registry_modified = true;
+                                        None
+                                    }
+                                    Some(warn) => {
+                                        let actual = platform::is_autostart_enabled();
+                                        next_cfg.start_on_login = actual;
+                                        self.start_on_login = actual;
+                                        Some(warn)
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+
+                            match save_config_safely(&next_cfg, config_path) {
+                                Ok(()) => {
+                                    self.client_id = next_cfg.client_id.clone();
+                                    self.update_interval_text =
+                                        next_cfg.update_interval.to_string();
+                                    self.reconnect_delay_text =
+                                        next_cfg.reconnect_delay.to_string();
+                                    self.saved_autostart = next_cfg.start_on_login;
+                                    self.feedback = match autostart_warning {
+                                        Some(warn) => Some((
+                                            format!("Settings saved, but autostart failed: {warn}"),
+                                            true,
+                                        )),
+                                        None => Some(("Settings saved.".to_string(), false)),
+                                    };
+                                    updated_config = Some(next_cfg);
+                                }
+                                Err(err) => {
+                                    if registry_modified {
+                                        let _ = platform::restore_autostart_command(
+                                            prev_registry_cmd.as_deref(),
+                                        );
+                                        self.saved_autostart = platform::is_autostart_enabled();
+                                    }
+                                    self.feedback = Some((err, true));
+                                }
                             }
                         }
                     }

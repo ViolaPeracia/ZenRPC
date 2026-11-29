@@ -5,7 +5,7 @@ use std::path::Path;
 use image::{ImageBuffer, Rgba};
 use tempfile::tempdir;
 
-use zenrpc::config::{AppConfig, AppMapping, MAX_INTERVAL_SECS};
+use zenrpc::config::{AppConfig, AppMapping, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID};
 use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
 use zenrpc::gui::icons::{
     EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
@@ -368,6 +368,24 @@ fn settings_validation_enforces_minimums_and_preserves_large_intervals() {
         .parse_and_validate(&base)
         .expect("18-digit Snowflake Client ID should validate");
     assert_eq!(valid_cfg.client_id, "123456789012345678");
+
+    // Legacy Python config with YOUR_CLIENT_ID_HERE must not block saving other settings.
+    let legacy_cfg = AppConfig {
+        client_id: PLACEHOLDER_CLIENT_ID.to_string(),
+        ..AppConfig::default()
+    };
+    let legacy_form = SettingsForm::from_config(&legacy_cfg);
+    assert_eq!(legacy_form.client_id, "");
+    assert!(
+        !legacy_form.has_unsaved_changes(&legacy_cfg),
+        "legacy placeholder should not trigger false unsaved changes"
+    );
+    let mut pasted_placeholder = SettingsForm::from_config(&legacy_cfg);
+    pasted_placeholder.client_id = PLACEHOLDER_CLIENT_ID.to_string();
+    let saved_legacy = pasted_placeholder
+        .parse_and_validate(&legacy_cfg)
+        .expect("legacy placeholder must normalize to blank instead of blocking Save");
+    assert_eq!(saved_legacy.client_id, "");
 }
 
 #[test]

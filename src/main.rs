@@ -15,7 +15,7 @@ use zenrpc::engine::{EngineCommand, UpdateCallback, spawn_engine};
 use zenrpc::gui::{GuiLaunchOptions, RepaintSlot};
 use zenrpc::platform::{
     CliArgs, LaunchMode, SingleInstanceGuard, SingleInstanceStatus, attach_parent_console,
-    current_exe_dir,
+    canonicalize_config_path, current_exe_dir,
 };
 use zenrpc::rpc::DiscordRpcClient;
 use zenrpc::tray::{UiCommand, run_tray_only_loop};
@@ -140,7 +140,7 @@ fn main() -> ExitCode {
     init_logging();
 
     let exe_dir = current_exe_dir();
-    let custom_config_override = cli.config.clone();
+    let custom_config_override = cli.config.as_deref().map(canonicalize_config_path);
     let config_path = resolve_config_path(custom_config_override.as_deref(), &exe_dir);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
