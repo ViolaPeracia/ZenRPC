@@ -350,13 +350,26 @@ impl SettingsForm {
                                     updated_config = Some(next_cfg);
                                 }
                                 Err(err) => {
+                                    let mut msg = err;
                                     if registry_modified {
-                                        let _ = platform::restore_autostart_command(
-                                            prev_registry_cmd.as_deref(),
-                                        );
-                                        self.saved_autostart = platform::is_autostart_enabled();
+                                        if let Err(rollback_err) =
+                                            platform::restore_autostart_command(
+                                                prev_registry_cmd.as_deref(),
+                                            )
+                                        {
+                                            tracing::warn!(
+                                                error = %rollback_err,
+                                                "failed to roll back Windows autostart Registry value after config save error"
+                                            );
+                                            msg = format!(
+                                                "{msg} Warning: could not revert Start with Windows in Registry ({rollback_err})."
+                                            );
+                                        }
+                                        let actual = platform::is_autostart_enabled();
+                                        self.saved_autostart = actual;
+                                        self.start_on_login = actual;
                                     }
-                                    self.feedback = Some((err, true));
+                                    self.feedback = Some((msg, true));
                                 }
                             }
                         }
