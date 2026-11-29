@@ -1,0 +1,847 @@
+//! Mappings tab: debounced search, segmented filter, paginated table, and Add/Edit modal.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Align2, CornerRadius, Frame, Id, Key, Label, Layout, Margin, Modal, RichText, Stroke,
+    TextEdit, Ui, Vec2,
+};
+
+use crate::config::{AppConfig, AppMapping};
+use crate::gui::icons::{IconStore, import_custom_icon_png};
+use crate::gui::{save_config_safely, theme};
+use crate::mappings::{MappingCatalog, sanitize_icon_key};
+
+/// Debounce window for live search queries in milliseconds.
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Default number of rows displayed per table page.
+pub const DEFAULT_PAGE_SIZE: usize = 9;
+
+/// Filter selection for the Mappings table toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MappingFilter {
+    #[default]
+    All,
+    Custom,
+    Default,
+}
+
+/// Flattened mapping row rendered in the Mappings table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MappingRow {
+    pub process_key: String,
+    pub mapping: AppMapping,
+    pub is_custom: bool,
+}
+
+/// Builds a deduplicated, sorted table of effective user overrides plus non-overridden defaults.
+pub fn build_mapping_rows(catalog: &MappingCatalog) -> Vec<MappingRow> {
+    let overrides = catalog.effective_user_overrides();
+    let mut seen_lower = HashSet::with_capacity(overrides.len());
+    let mut rows = Vec::with_capacity(catalog.builtin_defaults().len() + overrides.len());
+
+    for (key, mapping) in overrides {
+        seen_lower.insert(key.trim().to_ascii_lowercase());
+        rows.push(MappingRow {
+            process_key: key,
+            mapping,
+            is_custom: true,
+        });
+    }
+
+    for (key, mapping) in catalog.builtin_defaults() {
+        let lower = key.trim().to_ascii_lowercase();
+        if seen_lower.contains(&lower) {
+            continue;
+        }
+        rows.push(MappingRow {
+            process_key: key.clone(),
+            mapping: mapping.clone(),
+            is_custom: false,
+        });
+    }
+
+    rows.sort_by(|a, b| {
+        a.process_key
+            .to_ascii_lowercase()
+            .cmp(&b.process_key.to_ascii_lowercase())
+            .then_with(|| a.process_key.cmp(&b.process_key))
+    });
+    rows
+}
+
+/// Filters mapping rows by source (`All`/`Custom`/`Default`) and case-insensitive search query.
+pub fn filter_mapping_rows(
+    rows: &[MappingRow],
+    query: &str,
+    filter: MappingFilter,
+) -> Vec<MappingRow> {
+    let needle = query.trim().to_ascii_lowercase();
+
+    rows.iter()
+        .filter(|row| match filter {
+            MappingFilter::All => true,
+            MappingFilter::Custom => row.is_custom,
+            MappingFilter::Default => !row.is_custom,
+        })
+        .filter(|row| {
+            if needle.is_empty() {
+                return true;
+            }
+            row.process_key.to_ascii_lowercase().contains(&needle)
+                || row.mapping.name.to_ascii_lowercase().contains(&needle)
+                || row.mapping.detail.to_ascii_lowercase().contains(&needle)
+                || row.mapping.icon.to_ascii_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Returns `(page_slice, clamped_page_index, total_pages)` where `total_pages >= 1`.
+pub fn paginate_slice<T>(items: &[T], page: usize, page_size: usize) -> (&[T], usize, usize) {
+    let effective_page_size = page_size.max(1);
+    if items.is_empty() {
+        return (&[], 0, 1);
+    }
+
+    let total_pages = items.len().div_ceil(effective_page_size);
+    let clamped_page = page.min(total_pages - 1);
+    let start = clamped_page * effective_page_size;
+    let end = (start + effective_page_size).min(items.len());
+    (&items[start..end], clamped_page, total_pages)
+}
+
+/// Persistent UI state for the Mappings tab.
+pub struct MappingsState {
+    search_input: String,
+    applied_query: String,
+    last_search_edit: Option<Instant>,
+    filter: MappingFilter,
+    page: usize,
+    page_size: usize,
+    modal: Option<MappingModalState>,
+    feedback: Option<(String, bool)>,
+}
+
+impl Default for MappingsState {
+    fn default() -> Self {
+        Self {
+            search_input: String::new(),
+            applied_query: String::new(),
+            last_search_edit: None,
+            filter: MappingFilter::All,
+            page: 0,
+            page_size: DEFAULT_PAGE_SIZE,
+            modal: None,
+            feedback: None,
+        }
+    }
+}
+
+struct MappingModalState {
+    original_key: Option<String>,
+    process_key: String,
+    display_name: String,
+    icon_key: String,
+    detail: String,
+    error: Option<String>,
+    import_notice: Option<String>,
+}
+
+impl MappingModalState {
+    fn new_empty() -> Self {
+        Self {
+            original_key: None,
+            process_key: String::new(),
+            display_name: String::new(),
+            icon_key: String::new(),
+            detail: String::new(),
+            error: None,
+            import_notice: None,
+        }
+    }
+
+    fn from_row(row: &MappingRow) -> Self {
+        Self {
+            original_key: row.is_custom.then(|| row.process_key.clone()),
+            process_key: row.process_key.clone(),
+            display_name: row.mapping.name.clone(),
+            icon_key: row.mapping.icon.clone(),
+            detail: row.mapping.detail.clone(),
+            error: None,
+            import_notice: None,
+        }
+    }
+}
+
+impl MappingsState {
+    /// Returns `true` while a search debounce timer is actively waiting to fire.
+    pub fn has_pending_debounce(&self) -> bool {
+        self.last_search_edit.is_some()
+    }
+
+    /// Clears transient feedback banners (for example after a full config reload).
+    pub fn clear_feedback(&mut self) {
+        self.feedback = None;
+    }
+
+    /// Renders the Mappings tab and returns `Some(updated_config)` whenever mappings change.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        config: &AppConfig,
+        config_path: &Path,
+        catalog: &MappingCatalog,
+        icons: &mut IconStore,
+    ) -> Option<AppConfig> {
+        let mut updated_config = None;
+
+        // Flush debounced search query once 150ms has elapsed since last keystroke.
+        if let Some(edited_at) = self.last_search_edit
+            && edited_at.elapsed() >= SEARCH_DEBOUNCE
+        {
+            self.applied_query = self.search_input.clone();
+            self.page = 0;
+            self.last_search_edit = None;
+        }
+
+        // Single-row toolbar: search input + segmented filter + primary Add mapping button.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
+            let filter_and_cta_width = 330.0;
+            let search_width = (ui.available_width() - filter_and_cta_width).max(160.0);
+
+            let search_resp = ui.add(
+                TextEdit::singleline(&mut self.search_input)
+                    .hint_text("Search process, app name, or detail")
+                    .desired_width(search_width)
+                    .min_size(Vec2::new(search_width, theme::CONTROL_HEIGHT))
+                    .align(Align2::LEFT_CENTER),
+            );
+            if search_resp.changed() {
+                self.last_search_edit = Some(Instant::now());
+            }
+
+            Frame::new()
+                .fill(theme::BG_SURFACE)
+                .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
+                .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
+                .inner_margin(Margin::same(2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (variant, label) in [
+                            (MappingFilter::All, "All"),
+                            (MappingFilter::Custom, "Custom"),
+                            (MappingFilter::Default, "Default"),
+                        ] {
+                            if theme::segmented_item(ui, label, self.filter == variant).clicked() {
+                                self.filter = variant;
+                                self.page = 0;
+                            }
+                        }
+                    });
+                });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::primary_button(ui, "Add mapping").clicked() {
+                    self.modal = Some(MappingModalState::new_empty());
+                }
+            });
+        });
+
+        if let Some((msg, is_error)) = &self.feedback {
+            ui.add_space(theme::SPACE_SM);
+            let color = if *is_error {
+                theme::STATUS_RED
+            } else {
+                theme::TEXT_MUTED
+            };
+            ui.label(
+                RichText::new(msg)
+                    .font(theme::regular_font(12.0))
+                    .color(color),
+            );
+        }
+
+        ui.add_space(theme::SPACE_MD);
+
+        let all_rows = build_mapping_rows(catalog);
+        let filtered = filter_mapping_rows(&all_rows, &self.applied_query, self.filter);
+        let (page_rows, clamped_page, total_pages) =
+            paginate_slice(&filtered, self.page, self.page_size);
+        self.page = clamped_page;
+
+        let mut row_to_edit: Option<MappingRow> = None;
+        let mut key_to_remove: Option<String> = None;
+
+        // Flat bordered table surface (Level 1 — no card-in-card nesting).
+        Frame::new()
+            .fill(theme::BG_SURFACE)
+            .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
+            .corner_radius(CornerRadius::same(theme::CARD_RADIUS))
+            .inner_margin(Margin::symmetric(
+                theme::SPACE_MD as i8,
+                theme::SPACE_SM as i8,
+            ))
+            .show(ui, |ui| {
+                let total_w = ui.available_width().max(540.0);
+                let col_proc = (total_w * 0.24).max(130.0);
+                let col_name = (total_w * 0.22).max(115.0);
+                let col_source = 64.0;
+                let col_actions = 104.0;
+                let col_detail =
+                    (total_w - col_proc - col_name - col_source - col_actions - 32.0).max(110.0);
+
+                // Table header row (sentence case, muted 11.5px).
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                    fixed_col(ui, col_proc, |ui| {
+                        ui.label(
+                            RichText::new("Process")
+                                .font(theme::regular_font(11.5))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    fixed_col(ui, col_name, |ui| {
+                        ui.label(
+                            RichText::new("Display name")
+                                .font(theme::regular_font(11.5))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    fixed_col(ui, col_detail, |ui| {
+                        ui.label(
+                            RichText::new("Activity detail")
+                                .font(theme::regular_font(11.5))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    fixed_col(ui, col_source, |ui| {
+                        ui.label(
+                            RichText::new("Source")
+                                .font(theme::regular_font(11.5))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    fixed_col(ui, col_actions, |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Actions")
+                                    .font(theme::regular_font(11.5))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                    });
+                });
+
+                ui.add_space(theme::SPACE_XS);
+                theme::hairline_divider(ui);
+
+                if page_rows.is_empty() {
+                    ui.add_space(theme::SPACE_XL);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("No mappings match the current filter.")
+                                .font(theme::regular_font(13.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                    ui.add_space(theme::SPACE_XL);
+                } else {
+                    for (idx, row) in page_rows.iter().enumerate() {
+                        if idx > 0 {
+                            theme::hairline_divider(ui);
+                        }
+
+                        ui.add_space(theme::SPACE_XS);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
+                            fixed_col(ui, col_proc, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                    let icon_fallback = if row.mapping.name.trim().is_empty() {
+                                        row.process_key.as_str()
+                                    } else {
+                                        row.mapping.name.as_str()
+                                    };
+                                    icons.paint_icon(
+                                        ui,
+                                        20.0,
+                                        4,
+                                        (!row.mapping.icon.trim().is_empty())
+                                            .then_some(row.mapping.icon.as_str()),
+                                        icon_fallback,
+                                    );
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&row.process_key)
+                                                .font(theme::regular_font(13.0))
+                                                .color(theme::TEXT_PRIMARY),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            });
+
+                            fixed_col(ui, col_name, |ui| {
+                                let name_text = if row.mapping.name.trim().is_empty() {
+                                    "—"
+                                } else {
+                                    row.mapping.name.as_str()
+                                };
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(name_text)
+                                            .font(theme::regular_font(13.0))
+                                            .color(theme::TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+
+                            fixed_col(ui, col_detail, |ui| {
+                                let detail_text = if row.mapping.detail.trim().is_empty() {
+                                    "—"
+                                } else {
+                                    row.mapping.detail.as_str()
+                                };
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(detail_text)
+                                            .font(theme::regular_font(12.5))
+                                            .color(theme::TEXT_SECONDARY),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+
+                            fixed_col(ui, col_source, |ui| {
+                                let (label, color) = if row.is_custom {
+                                    ("Custom", theme::TEXT_PRIMARY)
+                                } else {
+                                    ("Default", theme::TEXT_MUTED)
+                                };
+                                ui.label(
+                                    RichText::new(label)
+                                        .font(theme::regular_font(11.5))
+                                        .color(color),
+                                );
+                            });
+
+                            fixed_col(ui, col_actions, |ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                    if row.is_custom
+                                        && theme::quiet_link_button(ui, "Remove", theme::STATUS_RED)
+                                            .clicked()
+                                    {
+                                        key_to_remove = Some(row.process_key.clone());
+                                    }
+                                    if theme::quiet_link_button(ui, "Edit", theme::TEXT_SECONDARY)
+                                        .clicked()
+                                    {
+                                        row_to_edit = Some(row.clone());
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(theme::SPACE_XS);
+                    }
+                }
+            });
+
+        ui.add_space(theme::SPACE_MD);
+
+        // Compact pagination footer.
+        ui.horizontal(|ui| {
+            let summary = if filtered.is_empty() {
+                "Showing 0 of 0".to_string()
+            } else {
+                let first = self.page * self.page_size + 1;
+                let last = first + page_rows.len() - 1;
+                format!("Showing {first}–{last} of {}", filtered.len())
+            };
+            ui.label(
+                RichText::new(summary)
+                    .font(theme::regular_font(11.5))
+                    .color(theme::TEXT_MUTED),
+            );
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
+                let has_next = self.page + 1 < total_pages;
+                if ui
+                    .add_enabled_ui(has_next, |ui| theme::secondary_button(ui, "Next"))
+                    .inner
+                    .clicked()
+                {
+                    self.page += 1;
+                }
+
+                ui.label(
+                    RichText::new(format!("Page {} / {total_pages}", self.page + 1))
+                        .font(theme::regular_font(12.0))
+                        .color(theme::TEXT_SECONDARY),
+                );
+
+                let has_prev = self.page > 0;
+                if ui
+                    .add_enabled_ui(has_prev, |ui| theme::secondary_button(ui, "Previous"))
+                    .inner
+                    .clicked()
+                {
+                    self.page -= 1;
+                }
+            });
+        });
+
+        if let Some(row) = row_to_edit {
+            self.modal = Some(MappingModalState::from_row(&row));
+        }
+
+        if let Some(remove_key) = key_to_remove {
+            let mut next_cfg = config.clone();
+            next_cfg.custom_mappings.remove(&remove_key);
+            let lower = remove_key.to_ascii_lowercase();
+            next_cfg
+                .custom_mappings
+                .retain(|k, _| k.trim().to_ascii_lowercase() != lower);
+
+            match save_config_safely(&next_cfg, config_path) {
+                Ok(()) => {
+                    self.feedback =
+                        Some((format!("Removed custom mapping '{remove_key}'."), false));
+                    updated_config = Some(next_cfg);
+                }
+                Err(err) => {
+                    self.feedback = Some((err, true));
+                }
+            }
+        }
+
+        // Focused Add/Edit Mapping modal dialog (Esc closes).
+        if let Some(saved_cfg) = self.show_modal(ui.ctx(), config, config_path, icons) {
+            updated_config = Some(saved_cfg);
+        }
+
+        updated_config
+    }
+
+    fn show_modal(
+        &mut self,
+        ctx: &egui::Context,
+        config: &AppConfig,
+        config_path: &Path,
+        icons: &mut IconStore,
+    ) -> Option<AppConfig> {
+        let mut close_modal = false;
+        let mut updated_config = None;
+
+        self.modal.as_ref()?;
+
+        let esc_pressed = ctx.input(|i| i.key_pressed(Key::Escape));
+        if esc_pressed {
+            self.modal = None;
+            return None;
+        }
+
+        let modal_resp = Modal::new(Id::unique("zenrpc_mapping_modal"))
+            .frame(theme::modal_frame())
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+
+                if let Some(form) = self.modal.as_mut() {
+                    let is_edit = form.original_key.is_some();
+                    let title = if is_edit {
+                        "Edit mapping"
+                    } else {
+                        "Add mapping"
+                    };
+
+                    ui.horizontal(|ui| {
+                        let fallback = if form.display_name.trim().is_empty() {
+                            if form.process_key.trim().is_empty() {
+                                "App"
+                            } else {
+                                form.process_key.as_str()
+                            }
+                        } else {
+                            form.display_name.as_str()
+                        };
+                        icons.paint_icon(
+                            ui,
+                            40.0,
+                            8,
+                            (!form.icon_key.trim().is_empty()).then_some(form.icon_key.as_str()),
+                            fallback,
+                        );
+                        ui.add_space(theme::SPACE_MD);
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(title)
+                                    .font(theme::semibold_font(15.0))
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new("Matches executable name without case sensitivity.")
+                                    .font(theme::regular_font(11.5))
+                                    .color(theme::TEXT_MUTED),
+                            );
+                        });
+                    });
+
+                    ui.add_space(theme::SPACE_LG);
+                    theme::hairline_divider(ui);
+                    ui.add_space(theme::SPACE_LG);
+
+                    // Process name
+                    field_label(ui, "Process name");
+                    ui.add(
+                        TextEdit::singleline(&mut form.process_key)
+                            .hint_text("e.g. code.exe or myapp")
+                            .desired_width(f32::INFINITY)
+                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    ui.add_space(theme::SPACE_MD);
+
+                    // Display name
+                    field_label(ui, "Display name");
+                    ui.add(
+                        TextEdit::singleline(&mut form.display_name)
+                            .hint_text("e.g. Visual Studio Code")
+                            .desired_width(f32::INFINITY)
+                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    ui.add_space(theme::SPACE_MD);
+
+                    // Icon key + Import PNG button
+                    field_label(ui, "Icon key");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                        let input_w = (ui.available_width() - 108.0).max(180.0);
+                        ui.add(
+                            TextEdit::singleline(&mut form.icon_key)
+                                .hint_text("e.g. vscode")
+                                .desired_width(input_w)
+                                .min_size(Vec2::new(input_w, theme::CONTROL_HEIGHT))
+                                .align(Align2::LEFT_CENTER),
+                        );
+
+                        if theme::secondary_button(ui, "Import PNG").clicked() {
+                            handle_png_import(form, icons);
+                        }
+                    });
+                    ui.add_space(theme::SPACE_XS);
+                    ui.label(
+                        RichText::new(
+                            "Letters, digits, _ and - only. Matches your Discord Developer Portal asset key.",
+                        )
+                        .font(theme::regular_font(11.5))
+                        .color(theme::TEXT_MUTED),
+                    );
+                    if let Some(notice) = &form.import_notice {
+                        ui.add_space(theme::SPACE_XS);
+                        ui.label(
+                            RichText::new(notice)
+                                .font(theme::regular_font(11.5))
+                                .color(theme::STATUS_EMERALD),
+                        );
+                    }
+                    ui.add_space(theme::SPACE_MD);
+
+                    // Activity detail
+                    field_label(ui, "Activity detail");
+                    ui.add(
+                        TextEdit::singleline(&mut form.detail)
+                            .hint_text("e.g. Editing code")
+                            .desired_width(f32::INFINITY)
+                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                            .align(Align2::LEFT_CENTER),
+                    );
+
+                    if let Some(err) = &form.error {
+                        ui.add_space(theme::SPACE_MD);
+                        ui.add(
+                            Label::new(
+                                RichText::new(err)
+                                    .font(theme::regular_font(12.0))
+                                    .color(theme::STATUS_RED),
+                            )
+                            .wrap(),
+                        );
+                    }
+
+                    ui.add_space(theme::SPACE_LG);
+                    theme::hairline_divider(ui);
+                    ui.add_space(theme::SPACE_MD);
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
+                        if theme::primary_button(ui, "Save mapping").clicked() {
+                            match validate_and_build_updated_config(form, config) {
+                                Ok((next_cfg, saved_key)) => {
+                                    match save_config_safely(&next_cfg, config_path) {
+                                        Ok(()) => {
+                                            self.feedback = Some((
+                                                format!("Saved mapping for '{saved_key}'."),
+                                                false,
+                                            ));
+                                            updated_config = Some(next_cfg);
+                                            close_modal = true;
+                                        }
+                                        Err(err) => {
+                                            form.error = Some(err);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    form.error = Some(err);
+                                }
+                            }
+                        }
+
+                        if theme::secondary_button(ui, "Cancel").clicked() {
+                            close_modal = true;
+                        }
+                    });
+                }
+            });
+
+        if modal_resp.should_close() || close_modal {
+            self.modal = None;
+        }
+
+        updated_config
+    }
+}
+
+fn field_label(ui: &mut Ui, label: &str) {
+    ui.label(
+        RichText::new(label)
+            .font(theme::regular_font(12.0))
+            .color(theme::TEXT_SECONDARY),
+    );
+    ui.add_space(theme::SPACE_XS);
+}
+
+fn fixed_col(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 26.0),
+        Layout::left_to_right(Align::Center),
+        add_contents,
+    );
+}
+
+fn handle_png_import(form: &mut MappingModalState, icons: &mut IconStore) {
+    form.error = None;
+    form.import_notice = None;
+
+    let target_key = if !form.icon_key.trim().is_empty() {
+        match sanitize_icon_key(&form.icon_key) {
+            Some(valid) => valid,
+            None => {
+                form.error = Some(
+                    "Icon key must contain only letters, digits, underscores, or hyphens."
+                        .to_string(),
+                );
+                return;
+            }
+        }
+    } else if let Some(derived) = derive_icon_key_from_process(&form.process_key) {
+        form.icon_key = derived.clone();
+        derived
+    } else {
+        form.error = Some("Enter an icon key or process name before importing a PNG.".to_string());
+        return;
+    };
+
+    let Some(selected) = rfd::FileDialog::new()
+        .set_title("Select PNG preview icon")
+        .add_filter("PNG image", &["png"])
+        .pick_file()
+    else {
+        return;
+    };
+
+    match import_custom_icon_png(&selected, icons.icons_dir(), &target_key) {
+        Ok(_) => {
+            icons.invalidate(&target_key);
+            form.icon_key = target_key.clone();
+            form.import_notice = Some(format!("Imported preview icon for '{target_key}'."));
+        }
+        Err(err) => {
+            form.error = Some(err);
+        }
+    }
+}
+
+fn derive_icon_key_from_process(process_key: &str) -> Option<String> {
+    let trimmed = process_key.trim();
+    let stripped = trimmed
+        .strip_suffix(".exe")
+        .or_else(|| trimmed.strip_suffix(".EXE"))
+        .unwrap_or(trimmed);
+    let cleaned: String = stripped
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    sanitize_icon_key(cleaned.trim_matches('_'))
+}
+
+fn validate_and_build_updated_config(
+    form: &MappingModalState,
+    config: &AppConfig,
+) -> Result<(AppConfig, String), String> {
+    let proc_key = form.process_key.trim();
+    if proc_key.is_empty() {
+        return Err("Process name is required.".to_string());
+    }
+
+    let raw_icon = form.icon_key.trim();
+    let icon = if raw_icon.is_empty() {
+        String::new()
+    } else {
+        sanitize_icon_key(raw_icon).ok_or_else(|| {
+            "Icon key must contain only letters, digits, underscores, or hyphens.".to_string()
+        })?
+    };
+
+    let mapping = AppMapping {
+        name: form.display_name.trim().to_string(),
+        icon,
+        detail: form.detail.trim().to_string(),
+    };
+
+    let mut next_cfg = config.clone();
+    if let Some(orig) = &form.original_key {
+        let orig_lower = orig.trim().to_ascii_lowercase();
+        next_cfg
+            .custom_mappings
+            .retain(|k, _| k.trim().to_ascii_lowercase() != orig_lower);
+    }
+
+    let new_lower = proc_key.to_ascii_lowercase();
+    next_cfg
+        .custom_mappings
+        .retain(|k, _| k.trim().to_ascii_lowercase() != new_lower);
+    next_cfg
+        .custom_mappings
+        .insert(proc_key.to_string(), mapping);
+
+    Ok((next_cfg, proc_key.to_string()))
+}

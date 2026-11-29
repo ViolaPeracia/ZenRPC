@@ -1,0 +1,305 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use image::{ImageBuffer, Rgba};
+use tempfile::tempdir;
+
+use zenrpc::config::{AppConfig, AppMapping};
+use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
+use zenrpc::gui::icons::{
+    EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
+    import_custom_icon_png, monogram_initials, resolve_icon_source,
+};
+use zenrpc::gui::mappings::{
+    MappingFilter, build_mapping_rows, filter_mapping_rows, paginate_slice,
+};
+use zenrpc::gui::save_config_safely;
+use zenrpc::gui::settings::SettingsForm;
+use zenrpc::gui::theme;
+use zenrpc::mappings::MappingCatalog;
+
+fn create_valid_test_png(path: &Path) {
+    let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+        ImageBuffer::from_pixel(16, 16, Rgba([0x58, 0x65, 0xF2, 0xFF]));
+    img.save_with_format(path, image::ImageFormat::Png)
+        .expect("should encode valid 16x16 PNG fixture");
+}
+
+#[test]
+fn embedded_icons_cover_all_59_art_assets() {
+    assert_eq!(
+        EMBEDDED_ICON_KEYS.len(),
+        59,
+        "expected exactly 59 embedded built-in icons"
+    );
+
+    let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets")
+        .join("art_assets");
+    let mut disk_keys = BTreeSet::new();
+    for entry in fs::read_dir(&assets_dir).expect("assets/art_assets should be readable") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) == Some("png")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            disk_keys.insert(stem.to_string());
+        }
+    }
+
+    let embedded_keys: BTreeSet<String> = EMBEDDED_ICON_KEYS
+        .iter()
+        .map(|k| (*k).to_string())
+        .collect();
+    assert_eq!(
+        embedded_keys, disk_keys,
+        "embedded icon table must match every PNG in assets/art_assets"
+    );
+
+    for key in EMBEDDED_ICON_KEYS {
+        let bytes = embedded_icon_bytes(key)
+            .unwrap_or_else(|| panic!("missing embedded bytes for key '{key}'"));
+        assert!(
+            bytes.starts_with(&PNG_MAGIC),
+            "embedded asset '{key}' must have valid PNG magic bytes"
+        );
+    }
+}
+
+#[test]
+fn icon_resolution_follows_three_tier_order() {
+    let dir = tempdir().expect("tempdir");
+    let icons_dir = dir.path().join("icons");
+    fs::create_dir_all(&icons_dir).expect("create icons dir");
+
+    // Tier 2: embedded PNG resolves when no user override exists (case-insensitive).
+    assert_eq!(
+        resolve_icon_source(&icons_dir, Some("VSCode"), "Visual Studio Code"),
+        IconSource::Embedded("vscode")
+    );
+
+    // Tier 1: user PNG in <icons_dir>/<key>.png overrides embedded PNG.
+    let user_override = icons_dir.join("vscode.png");
+    create_valid_test_png(&user_override);
+    assert_eq!(
+        resolve_icon_source(&icons_dir, Some("vscode"), "Visual Studio Code"),
+        IconSource::UserFile(user_override)
+    );
+
+    // Tier 3: missing key, None, or traversal key falls back to monogram initials.
+    assert_eq!(
+        resolve_icon_source(&icons_dir, Some("nonexistent_app"), "My Custom Tool"),
+        IconSource::Monogram("MC".to_string())
+    );
+    assert_eq!(
+        resolve_icon_source(&icons_dir, None, "Zalo"),
+        IconSource::Monogram("ZA".to_string())
+    );
+    assert_eq!(
+        resolve_icon_source(&icons_dir, Some("../vscode"), "Ghi chú"),
+        IconSource::Monogram("GC".to_string())
+    );
+}
+
+#[test]
+fn monogram_initials_handles_unicode_and_edge_cases() {
+    assert_eq!(monogram_initials("Visual Studio Code"), "VS");
+    assert_eq!(monogram_initials("Zalo"), "ZA");
+    assert_eq!(monogram_initials("Ghi chú"), "GC");
+    assert_eq!(monogram_initials("   "), "?");
+    assert_eq!(monogram_initials("x"), "X");
+}
+
+#[test]
+fn import_custom_icon_validates_and_copies_valid_png() {
+    let dir = tempdir().expect("tempdir");
+    let src = dir.path().join("source.png");
+    let icons_dir = dir.path().join("icons");
+    create_valid_test_png(&src);
+
+    let dest = import_custom_icon_png(&src, &icons_dir, "my_custom-app")
+        .expect("valid PNG should import cleanly");
+    assert_eq!(dest, icons_dir.join("my_custom-app.png"));
+    assert!(dest.is_file());
+    let imported_bytes = fs::read(&dest).expect("read imported icon");
+    assert!(imported_bytes.starts_with(&PNG_MAGIC));
+}
+
+#[test]
+fn import_custom_icon_rejects_path_traversal_keys() {
+    let dir = tempdir().expect("tempdir");
+    let src = dir.path().join("source.png");
+    let icons_dir = dir.path().join("icons");
+    create_valid_test_png(&src);
+
+    for bad_key in ["", "   ", "../evil", "..\\secret", "a/b", "a\\b", "foo.png"] {
+        let err = import_custom_icon_png(&src, &icons_dir, bad_key)
+            .expect_err(&format!("expected key '{bad_key}' to be rejected"));
+        assert!(!err.is_empty());
+    }
+
+    assert!(
+        !dir.path().join("evil.png").exists(),
+        "must never write outside icons_dir"
+    );
+}
+
+#[test]
+fn import_custom_icon_rejects_non_png_magic_and_corrupt_payload() {
+    let dir = tempdir().expect("tempdir");
+    let icons_dir = dir.path().join("icons");
+
+    let fake_png = dir.path().join("fake.png");
+    fs::write(&fake_png, b"not a png at all").expect("write fake file");
+    let err = import_custom_icon_png(&fake_png, &icons_dir, "fake_app")
+        .expect_err("non-PNG magic bytes must be rejected");
+    assert!(err.contains("PNG"), "unexpected error: {err}");
+
+    let corrupt_png = dir.path().join("corrupt.png");
+    let mut bad_bytes = PNG_MAGIC.to_vec();
+    bad_bytes.extend_from_slice(b"corrupted-ihdr-chunk");
+    fs::write(&corrupt_png, &bad_bytes).expect("write corrupt png");
+    let err = import_custom_icon_png(&corrupt_png, &icons_dir, "corrupt_app")
+        .expect_err("corrupt PNG payload must be rejected");
+    assert!(err.contains("decoded"), "unexpected error: {err}");
+}
+
+#[test]
+fn import_custom_icon_rejects_oversized_file() {
+    let dir = tempdir().expect("tempdir");
+    let icons_dir = dir.path().join("icons");
+    let big_file = dir.path().join("huge.png");
+
+    let mut oversized = vec![0u8; (MAX_CUSTOM_ICON_BYTES as usize) + 16];
+    oversized[..PNG_MAGIC.len()].copy_from_slice(&PNG_MAGIC);
+    fs::write(&big_file, &oversized).expect("write oversized file");
+
+    let err = import_custom_icon_png(&big_file, &icons_dir, "big_app")
+        .expect_err("file over 4 MB must be rejected");
+    assert!(err.contains("4 MB"), "unexpected error: {err}");
+}
+
+#[test]
+fn mappings_search_filter_and_pagination_behave_accurately() {
+    let mut user_mappings = BTreeMap::new();
+    user_mappings.insert(
+        "code.exe".to_string(),
+        AppMapping {
+            name: "My VS Code".to_string(),
+            icon: "vscode".to_string(),
+            detail: "Hacking ZenRPC".to_string(),
+        },
+    );
+    user_mappings.insert(
+        "custom_tool.exe".to_string(),
+        AppMapping {
+            name: "Custom Tool".to_string(),
+            icon: "custom_tool".to_string(),
+            detail: "Building widgets".to_string(),
+        },
+    );
+
+    let catalog = MappingCatalog::new(&user_mappings);
+    let all_rows = build_mapping_rows(&catalog);
+
+    // User override "code.exe" replaces built-in "Code.exe" without duplicate entries.
+    let code_rows: Vec<_> = all_rows
+        .iter()
+        .filter(|r| r.process_key.eq_ignore_ascii_case("code.exe"))
+        .collect();
+    assert_eq!(code_rows.len(), 1);
+    assert!(code_rows[0].is_custom);
+    assert_eq!(code_rows[0].mapping.name, "My VS Code");
+
+    let custom_only = filter_mapping_rows(&all_rows, "", MappingFilter::Custom);
+    assert_eq!(custom_only.len(), 2);
+
+    let default_only = filter_mapping_rows(&all_rows, "", MappingFilter::Default);
+    assert!(default_only.iter().all(|r| !r.is_custom));
+    assert_eq!(default_only.len() + custom_only.len(), all_rows.len());
+
+    let query_hits = filter_mapping_rows(&all_rows, "zenrpc", MappingFilter::All);
+    assert_eq!(query_hits.len(), 1);
+    assert_eq!(query_hits[0].process_key, "code.exe");
+
+    // Pagination checks: normal page, final partial page, out-of-bounds clamp, empty list.
+    let items: Vec<usize> = (0..23).collect();
+    let (p0, idx0, total) = paginate_slice(&items, 0, 10);
+    assert_eq!((p0.len(), idx0, total), (10, 0, 3));
+    let (p2, idx2, _) = paginate_slice(&items, 99, 10);
+    assert_eq!((p2, idx2), (&[20, 21, 22][..], 2));
+
+    let empty: Vec<usize> = Vec::new();
+    let (pe, idxe, totale) = paginate_slice(&empty, 5, 10);
+    assert!(pe.is_empty());
+    assert_eq!((idxe, totale), (0, 1));
+}
+
+#[test]
+fn elapsed_timer_formatting_and_calculation() {
+    assert_eq!(format_elapsed_duration(0), "00:00");
+    assert_eq!(format_elapsed_duration(45), "00:45");
+    assert_eq!(format_elapsed_duration(252), "04:12");
+    assert_eq!(format_elapsed_duration(3600), "01:00:00");
+    assert_eq!(format_elapsed_duration(3909), "01:05:09");
+
+    assert_eq!(elapsed_secs_from_start(Some(1000), 1045), Some(45));
+    assert_eq!(elapsed_secs_from_start(Some(1050), 1000), Some(0));
+    assert_eq!(elapsed_secs_from_start(None, 1000), None);
+}
+
+#[test]
+fn settings_validation_enforces_minimums_and_preserves_large_intervals() {
+    let base = AppConfig::default();
+
+    let mut form = SettingsForm::from_config(&base);
+    form.update_interval_text = "300".to_string();
+    form.reconnect_delay_text = "180".to_string();
+    let parsed = form
+        .parse_and_validate(&base)
+        .expect("values above 120s must be preserved");
+    assert_eq!(parsed.update_interval, 300);
+    assert_eq!(parsed.reconnect_delay, 180);
+
+    form.update_interval_text = "14".to_string();
+    assert!(
+        form.parse_and_validate(&base).is_err(),
+        "update_interval < 15s must fail validation"
+    );
+
+    form.update_interval_text = "15".to_string();
+    form.reconnect_delay_text = "4".to_string();
+    assert!(
+        form.parse_and_validate(&base).is_err(),
+        "reconnect_delay < 5s must fail validation"
+    );
+}
+
+#[test]
+fn save_config_safely_refuses_to_overwrite_corrupt_json() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("config.json");
+    let corrupt_content = "{ invalid json";
+    fs::write(&cfg_path, corrupt_content).expect("write corrupt config");
+
+    let err = save_config_safely(&AppConfig::default(), &cfg_path)
+        .expect_err("must refuse to overwrite corrupt config.json");
+    assert!(err.contains("invalid JSON"), "unexpected error: {err}");
+    assert_eq!(
+        fs::read_to_string(&cfg_path).expect("read config after failed save"),
+        corrupt_content,
+        "corrupt config.json must remain untouched"
+    );
+}
+
+#[test]
+fn theme_fonts_and_window_icon_initialize_offline() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply_theme(&ctx);
+
+    let icon = theme::app_window_icon();
+    assert_eq!(icon.width, 32);
+    assert_eq!(icon.height, 32);
+    assert_eq!(icon.rgba.len(), 32 * 32 * 4);
+}
