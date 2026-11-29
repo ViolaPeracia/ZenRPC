@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use egui::{
     Align, CentralPanel, Color32, CornerRadius, Frame, Layout, Margin, Panel, RichText, Stroke,
     ViewportBuilder, ViewportCommand,
@@ -25,10 +25,10 @@ use crate::gui::icons::IconStore;
 use crate::gui::mappings::MappingsState;
 use crate::gui::settings::SettingsForm;
 use crate::mappings::MappingCatalog;
-use crate::tray::UiCommand;
+use crate::tray::{SystemTrayController, UiCommand};
 
 const VISIBLE_REPAINT_INTERVAL: Duration = Duration::from_millis(500);
-const HIDDEN_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const DEBOUNCE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,7 @@ pub fn run_gui(
     initial_config: AppConfig,
     config_path: PathBuf,
     engine: EngineHandle,
+    ui_tx: Sender<UiCommand>,
     ui_rx: Receiver<UiCommand>,
 ) -> Result<(), String> {
     let viewport = ViewportBuilder::default()
@@ -86,11 +87,32 @@ pub fn run_gui(
             theme::install_fonts(&cc.egui_ctx);
             theme::apply_theme(&cc.egui_ctx);
 
+            let tray =
+                match SystemTrayController::new(true, engine.clone(), ui_tx, config_path.clone()) {
+                    Ok(controller) => Some(controller),
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "system tray unavailable; running GUI without tray icon"
+                        );
+                        None
+                    }
+                };
+
+            let visible = if start_minimized && tray.is_none() {
+                cc.egui_ctx
+                    .send_viewport_cmd(ViewportCommand::Visible(true));
+                true
+            } else {
+                !start_minimized
+            };
+
             Ok(Box::new(ZenRpcApp::new(
-                start_minimized,
+                visible,
                 initial_config,
                 config_path,
                 engine,
+                tray,
                 ui_rx,
             )))
         }),
@@ -104,6 +126,7 @@ struct ZenRpcApp {
     config_path: PathBuf,
     catalog: MappingCatalog,
     engine: EngineHandle,
+    tray: Option<SystemTrayController>,
     ui_rx: Receiver<UiCommand>,
     icons: IconStore,
     mappings_state: MappingsState,
@@ -117,10 +140,11 @@ struct ZenRpcApp {
 
 impl ZenRpcApp {
     fn new(
-        start_minimized: bool,
+        visible: bool,
         initial_config: AppConfig,
         config_path: PathBuf,
         engine: EngineHandle,
+        tray: Option<SystemTrayController>,
         ui_rx: Receiver<UiCommand>,
     ) -> Self {
         let icons_dir = icons_dir_for_config(&config_path);
@@ -134,12 +158,13 @@ impl ZenRpcApp {
             config_path,
             catalog,
             engine,
+            tray,
             ui_rx,
             icons: IconStore::new(icons_dir),
             mappings_state: MappingsState::default(),
             settings_form,
             dashboard_note: None,
-            visible: !start_minimized,
+            visible,
             quitting: false,
             shutdown_sent: false,
             last_config_version,
@@ -242,6 +267,12 @@ impl ZenRpcApp {
 
 impl eframe::App for ZenRpcApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(tray) = self.tray.as_mut() {
+            tray.poll_events();
+            let snap = self.engine.snapshot();
+            tray.sync_from_snapshot(&snap);
+        }
+
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
                 UiCommand::ShowWindow => {
@@ -260,7 +291,7 @@ impl eframe::App for ZenRpcApp {
         }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.config.minimize_to_tray {
+            if self.config.minimize_to_tray && self.tray.is_some() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 self.visible = false;
@@ -326,8 +357,14 @@ impl eframe::App for ZenRpcApp {
                                 self.reload_local_config();
                             }
                             DashboardAction::HideToTray => {
-                                self.visible = false;
-                                ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
+                                if self.tray.is_some() {
+                                    self.visible = false;
+                                    ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
+                                } else {
+                                    self.quitting = true;
+                                    self.send_shutdown_once();
+                                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                                }
                             }
                         }
                     }
@@ -358,6 +395,7 @@ impl eframe::App for ZenRpcApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.tray = None;
         self.send_shutdown_once();
     }
 }

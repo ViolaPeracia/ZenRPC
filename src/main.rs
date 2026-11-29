@@ -196,6 +196,7 @@ fn main() -> ExitCode {
             cfg,
             config_path,
             engine.clone(),
+            ui_tx,
             ui_rx,
         ),
     };
