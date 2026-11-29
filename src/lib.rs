@@ -1,7 +1,13 @@
 //! ZenRPC core library.
 //!
-//! Modules for configuration, app mappings, Discord RPC, active-window detection,
-//! system tray, and native GUI are added incrementally across Milestones R1–R3.
+//! Exposes configuration, application mapping resolution, active-window detection,
+//! Discord IPC client abstractions, and the actor-based presence engine.
+
+pub mod config;
+pub mod detector;
+pub mod engine;
+pub mod mappings;
+pub mod rpc;
 
 /// Embedded single source of truth for built-in application recognition rules.
 pub const DEFAULT_MAPPINGS_JSON: &str = include_str!("../data/default_mappings.json");
