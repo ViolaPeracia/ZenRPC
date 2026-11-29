@@ -23,19 +23,19 @@ In `v0.2.1`, the *Python vs. Rust Decision Gate* defined standalone multi-machin
 - [x] **#24 (`R0.2`)** — Add `AGENTS.md`, GitHub issue templates, `docs/ARCHITECTURE.md`, and rewrite `README.md`, `docs/DEVELOPMENT.md`, `docs/ROADMAP.md`
 
 ### Milestone R1 — Core Config, Mappings & Engine
-- [ ] **#25 (`R1.1`)** — Configuration loader, path resolution (`--config` / portable / `%APPDATA%`), validation, and atomic save
-- [ ] **#26 (`R1.2`)** — Embedded 152-rule default catalog and user-override-first case/extension-agnostic matcher
-- [ ] **#27 (`R1.3`)** — Actor-based `PresenceEngine` and `discord-rich-presence` IPC client (lock-to-self guard, live `client_id` reconnect, UTF-8 byte truncation)
+- [x] **#25 (`R1.1`)** — Configuration loader, path resolution (`--config` / portable / `%APPDATA%`), validation, and atomic save
+- [x] **#26 (`R1.2`)** — Embedded 152-rule default catalog and user-override-first case/extension-agnostic matcher
+- [x] **#27 (`R1.3`)** — Actor-based `PresenceEngine` and `discord-rich-presence` IPC client (lock-to-self guard, live `client_id` reconnect, UTF-8 byte truncation)
 
 ### Milestone R2 — Windows Native Detector
-- [ ] **#28 (`R2.1`)** — Native Win32 active-window and executable detector via `windows` crate
+- [x] **#28 (`R2.1`)** — Native Win32 active-window and executable detector via `windows` crate
 
 ### Milestone R3 — CLI, System Tray & Native GUI
-- [ ] **#29 (`R3.1`)** — CLI modes (`--gui`, `--minimized`, `--tray`, `--headless`, `--config`), single-instance guard, HKCU autostart, and Blurple/Red system tray
-- [ ] **#30 (`R3.2`)** — Native `egui`/`eframe` desktop dashboard with anti-slop dark theme, 3-tier custom icons (`Import PNG`), and bundled Vietnamese font
+- [x] **#29 (`R3.1`)** — CLI modes (`--gui`, `--minimized`, `--tray`, `--headless`, `--config`), single-instance guard, HKCU autostart, and Blurple/Red system tray
+- [x] **#30 (`R3.2`)** — Native `egui`/`eframe` desktop dashboard with anti-slop dark theme, 3-tier custom icons (`Import PNG`), and bundled Vietnamese font
 
 ### Milestone R4 — Windows Packaging & `v1.0.0-rust` Release
-- [ ] **#31 (`R4.1`)** — Automated Windows x64 release workflow, live runtime/RAM verification, merge `v1-rust` into `main`, tag `v1.0.0-rust` (closes **#18**)
+- [ ] **#31 (`R4.1`)** — Automated Windows x64 release workflow (`.github/workflows/release.yml`), stripped release build (`10.36 MB` / `10,867,712` bytes), and live Windows verification complete on `v1-rust` (`64/64` tests passing; `--headless`: `9.31 MB` WS / `2.21 MB` Private; `--tray`: `10.31 MB` WS / `2.27 MB` Private; `--minimized`: `91.61 MB` WS / `140.84 MB` Private; `--gui`: `113.22 MB` WS / `155.48 MB` Private; single-instance wake + corrupt-JSON safety verified) — pending user approval to merge `v1-rust` into `main` and tag `v1.0.0-rust` (closes **#18**)
 
 ### Milestone R5 — Linux Port (Follow-up)
 - [ ] **#23 (`R5.1`)** — Native Linux X11 (`x11rb`), `/proc`, Wayland compositor IPC (Niri/Hyprland/Sway), Linux tray, and `.AppImage`/`.deb` release (resolves **#15** and **#21**)

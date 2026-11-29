@@ -64,6 +64,17 @@ zenrpc.exe --headless
 zenrpc.exe --config C:\path\to\config.json
 ```
 
+### Measured Windows Footprint (`v1.0.0-rust`)
+
+Single stripped release executable (`zenrpc.exe`, including all 59 embedded art assets and Vietnamese fonts): **10.36 MB** (`10,867,712` bytes).
+
+| Launch Mode | Working Set | Private Bytes | Notes |
+| :--- | :---: | :---: | :--- |
+| `--headless` | ~9.3 MB | ~2.2 MB | Background daemon only, no tray or GPU context |
+| `--tray` | ~10.3 MB | ~2.3 MB | Lightweight system tray mode without GUI/OpenGL |
+| `--minimized` | ~91.6 MB | ~140.8 MB | GUI + tray initialized hidden (includes Windows OpenGL driver context) |
+| `--gui` | ~113.2 MB | ~155.5 MB | Active native `egui`/`eframe` dashboard + system tray |
+
 ---
 
 ## Configuration & Custom Apps
