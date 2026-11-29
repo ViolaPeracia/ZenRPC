@@ -1,0 +1,212 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+use zenrpc::config::{
+    AppConfig, AppMapping, ConfigError, DEFAULT_RECONNECT_DELAY_SECS, DEFAULT_UPDATE_INTERVAL_SECS,
+    MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    icons_dir_for_config, load_config, resolve_config_path, save_config_atomic,
+};
+
+#[test]
+fn resolve_config_path_prefers_cli_override_over_portable_and_os_dir() {
+    let dir = TempDir::new().expect("temp dir");
+    let portable = dir.path().join("config.json");
+    fs::write(&portable, "{}").expect("write portable config");
+
+    let cli_path = dir.path().join("custom.json");
+    let resolved = resolve_config_path(Some(&cli_path), dir.path());
+    assert_eq!(resolved, cli_path);
+}
+
+#[test]
+fn resolve_config_path_uses_portable_when_config_exists_next_to_exe() {
+    let dir = TempDir::new().expect("temp dir");
+    let portable = dir.path().join("config.json");
+    fs::write(&portable, "{}").expect("write portable config");
+
+    let resolved = resolve_config_path(None, dir.path());
+    assert_eq!(resolved, portable);
+}
+
+#[test]
+fn resolve_config_path_falls_back_to_os_config_dir_when_not_portable() {
+    let dir = TempDir::new().expect("temp dir");
+    let resolved = resolve_config_path(None, dir.path());
+
+    assert_ne!(
+        resolved,
+        dir.path().join("config.json"),
+        "non-portable mode should resolve to standard OS config directory"
+    );
+    assert_eq!(
+        resolved.file_name().and_then(|n| n.to_str()),
+        Some("config.json")
+    );
+    let expected = directories::ProjectDirs::from("", "", "ZenRPC")
+        .map(|d| d.config_dir().join("config.json"))
+        .expect("ProjectDirs should resolve on desktop OS");
+    assert_eq!(resolved, expected);
+}
+
+#[test]
+fn icons_dir_for_config_is_sibling_icons_folder() {
+    let cfg_path = Path::new("C:/ZenRPC/config.json");
+    assert_eq!(
+        icons_dir_for_config(cfg_path),
+        PathBuf::from("C:/ZenRPC/icons")
+    );
+
+    let relative_cfg = Path::new("config.json");
+    assert_eq!(icons_dir_for_config(relative_cfg), PathBuf::from("icons"));
+}
+
+#[test]
+fn load_config_creates_minimal_default_file_with_empty_custom_mappings_when_missing() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("nested").join("config.json");
+    assert!(!path.exists());
+
+    let cfg = load_config(&path).expect("load_config should create missing config");
+    assert!(path.is_file(), "config.json should be created on disk");
+    assert_eq!(cfg.client_id, "");
+    assert_eq!(cfg.update_interval, DEFAULT_UPDATE_INTERVAL_SECS);
+    assert_eq!(cfg.reconnect_delay, DEFAULT_RECONNECT_DELAY_SECS);
+    assert!(cfg.show_window_title);
+    assert!(cfg.clear_on_idle);
+    assert!(cfg.minimize_to_tray);
+    assert!(!cfg.start_on_login);
+    assert!(cfg.custom_mappings.is_empty());
+
+    let raw = fs::read_to_string(&path).expect("read written config");
+    let value: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+    assert_eq!(
+        value["custom_mappings"],
+        serde_json::json!({}),
+        "must never dump built-in defaults into user config.json"
+    );
+}
+
+#[test]
+fn load_config_accepts_numeric_string_and_null_client_id() {
+    let dir = TempDir::new().expect("temp dir");
+
+    let numeric_path = dir.path().join("numeric.json");
+    fs::write(&numeric_path, r#"{ "client_id": 123456789012345678 }"#).expect("write");
+    let cfg_num = load_config(&numeric_path).expect("numeric client_id");
+    assert_eq!(cfg_num.client_id, "123456789012345678");
+    assert!(cfg_num.has_usable_client_id());
+
+    let string_path = dir.path().join("string.json");
+    fs::write(&string_path, r#"{ "client_id": "  987654321098765432  " }"#).expect("write");
+    let cfg_str = load_config(&string_path).expect("string client_id");
+    assert_eq!(cfg_str.client_id, "987654321098765432");
+    assert!(cfg_str.has_usable_client_id());
+
+    let null_path = dir.path().join("null.json");
+    fs::write(&null_path, r#"{ "client_id": null }"#).expect("write");
+    let cfg_null = load_config(&null_path).expect("null client_id");
+    assert_eq!(cfg_null.client_id, "");
+    assert!(!cfg_null.has_usable_client_id());
+
+    let placeholder_path = dir.path().join("placeholder.json");
+    fs::write(
+        &placeholder_path,
+        format!(r#"{{ "client_id": "{PLACEHOLDER_CLIENT_ID}" }}"#),
+    )
+    .expect("write");
+    let cfg_ph = load_config(&placeholder_path).expect("placeholder client_id");
+    assert!(!cfg_ph.has_usable_client_id());
+}
+
+#[test]
+fn load_config_clamps_update_interval_and_reconnect_delay() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("clamped.json");
+    fs::write(
+        &path,
+        r#"{ "client_id": "12345", "update_interval": 3, "reconnect_delay": 1 }"#,
+    )
+    .expect("write");
+
+    let cfg = load_config(&path).expect("load clamped config");
+    assert_eq!(cfg.update_interval, MIN_UPDATE_INTERVAL_SECS);
+    assert_eq!(cfg.reconnect_delay, MIN_RECONNECT_DELAY_SECS);
+}
+
+#[test]
+fn load_config_returns_parse_error_and_preserves_corrupt_file() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("corrupt.json");
+    let corrupt_contents = "{ \"client_id\": \"123\", broken json";
+    fs::write(&path, corrupt_contents).expect("write corrupt config");
+
+    let err = load_config(&path).expect_err("corrupt JSON must return Err");
+    assert!(
+        matches!(err, ConfigError::Parse { .. }),
+        "expected ConfigError::Parse, got {err:?}"
+    );
+
+    let after = fs::read_to_string(&path).expect("corrupt file should remain intact");
+    assert_eq!(
+        after, corrupt_contents,
+        "corrupt config.json must never be overwritten"
+    );
+}
+
+#[test]
+fn save_config_atomic_replaces_existing_file_and_leaves_no_temp_files() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("config.json");
+
+    let initial = AppConfig {
+        client_id: "111111111111111111".to_string(),
+        update_interval: 20,
+        reconnect_delay: 10,
+        ..AppConfig::default()
+    };
+    save_config_atomic(&initial, &path).expect("initial save");
+
+    let mut custom = BTreeMap::new();
+    custom.insert(
+        "mytool.exe".to_string(),
+        AppMapping {
+            name: "My Tool".to_string(),
+            icon: "mytool".to_string(),
+            detail: "Building".to_string(),
+        },
+    );
+    let updated = AppConfig {
+        client_id: "  222222222222222222  ".to_string(),
+        update_interval: 5,
+        reconnect_delay: 2,
+        show_window_title: false,
+        clear_on_idle: false,
+        minimize_to_tray: false,
+        start_on_login: true,
+        custom_mappings: custom,
+    };
+    save_config_atomic(&updated, &path).expect("atomic overwrite");
+
+    let reloaded = load_config(&path).expect("reload updated config");
+    assert_eq!(reloaded.client_id, "222222222222222222");
+    assert_eq!(reloaded.update_interval, MIN_UPDATE_INTERVAL_SECS);
+    assert_eq!(reloaded.reconnect_delay, MIN_RECONNECT_DELAY_SECS);
+    assert!(!reloaded.show_window_title);
+    assert!(!reloaded.clear_on_idle);
+    assert!(!reloaded.minimize_to_tray);
+    assert!(reloaded.start_on_login);
+    assert_eq!(reloaded.custom_mappings.len(), 1);
+    assert_eq!(reloaded.custom_mappings["mytool.exe"].name, "My Tool");
+
+    let entries: Vec<_> = fs::read_dir(dir.path())
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "atomic save must not leave temporary files behind: {entries:?}"
+    );
+}

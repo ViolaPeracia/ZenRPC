@@ -1,8 +1,14 @@
 //! Configuration schema, path resolution, validation, and atomic persistence.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use directories::ProjectDirs;
+use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -16,6 +22,8 @@ pub const MIN_RECONNECT_DELAY_SECS: u64 = 5;
 pub const DEFAULT_RECONNECT_DELAY_SECS: u64 = 30;
 /// Legacy placeholder client ID string that should be treated as unconfigured.
 pub const PLACEHOLDER_CLIENT_ID: &str = "YOUR_CLIENT_ID_HERE";
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Single process-to-presence mapping entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -31,7 +39,7 @@ pub struct AppMapping {
 /// Persistent user configuration (`config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_client_id")]
     pub client_id: String,
     #[serde(default = "default_update_interval")]
     pub update_interval: u64,
@@ -45,7 +53,7 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub start_on_login: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_custom_mappings")]
     pub custom_mappings: BTreeMap<String, AppMapping>,
 }
 
@@ -59,6 +67,74 @@ const fn default_reconnect_delay() -> u64 {
 
 const fn default_true() -> bool {
     true
+}
+
+fn deserialize_client_id<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ClientIdVisitor;
+
+    impl<'de> Visitor<'de> for ClientIdVisitor {
+        type Value = String;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a string, integer, or null Discord client_id")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.trim().to_string())
+        }
+
+        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.trim().to_string())
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.to_string())
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(value.to_string())
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(String::new())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(String::new())
+        }
+    }
+
+    deserializer.deserialize_any(ClientIdVisitor)
+}
+
+fn deserialize_custom_mappings<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, AppMapping>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<BTreeMap<String, AppMapping>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Default for AppConfig {
@@ -118,7 +194,15 @@ pub fn resolve_config_path(cli_override: Option<&Path>, exe_dir: &Path) -> PathB
     if let Some(path) = cli_override {
         return path.to_path_buf();
     }
-    exe_dir.join("config.json")
+
+    let portable = exe_dir.join("config.json");
+    if portable.is_file() {
+        return portable;
+    }
+
+    ProjectDirs::from("", "", "ZenRPC")
+        .map(|dirs| dirs.config_dir().join("config.json"))
+        .unwrap_or(portable)
 }
 
 /// Returns the user preview icons directory sibling to the resolved config file.
@@ -130,11 +214,101 @@ pub fn icons_dir_for_config(config_path: &Path) -> PathBuf {
 }
 
 /// Loads `config.json` from disk, creating a minimal file if missing.
-pub fn load_config(_path: &Path) -> Result<AppConfig, ConfigError> {
-    Ok(AppConfig::default())
+pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let cfg = AppConfig::default();
+            save_config_atomic(&cfg, path)?;
+            return Ok(cfg);
+        }
+        Err(source) => {
+            return Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let parsed: AppConfig = serde_json::from_str(content).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(parsed.normalized())
 }
 
 /// Atomically persists `AppConfig` to disk via sibling temp file and rename.
-pub fn save_config_atomic(_cfg: &AppConfig, _path: &Path) -> Result<(), ConfigError> {
+pub fn save_config_atomic(cfg: &AppConfig, path: &Path) -> Result<(), ConfigError> {
+    let normalized = cfg.clone().normalized();
+    let mut json = serde_json::to_string_pretty(&normalized)?;
+    json.push('\n');
+
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    let (tmp_path, mut tmp_file) = create_sibling_temp_file(parent)?;
+
+    let write_result = (|| -> std::io::Result<()> {
+        tmp_file.write_all(json.as_bytes())?;
+        tmp_file.sync_all()?;
+        Ok(())
+    })();
+
+    // Close the file handle before renaming (required on Windows).
+    drop(tmp_file);
+
+    if let Err(source) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            path: tmp_path,
+            source,
+        });
+    }
+
+    if let Err(source) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+
     Ok(())
+}
+
+fn create_sibling_temp_file(parent: &Path) -> Result<(PathBuf, fs::File), ConfigError> {
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".zenrpc-config.{pid}.{seq}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(ConfigError::Io {
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    }
+
+    Err(ConfigError::Io {
+        path: parent.to_path_buf(),
+        source: std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "failed to allocate unique temporary config file",
+        ),
+    })
 }
