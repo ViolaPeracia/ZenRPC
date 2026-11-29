@@ -174,3 +174,42 @@
 ### Task R5.1: Native Linux Detector, Tray, Packaging & CI
 - **Skills:** `systems-polyglot-engineering [skill]`, `test-driven-development [skill]`, `verification-before-completion [skill]`
 - **Scope:** Implement `src/detector/linux.rs` (`x11rb` + `/proc` + Niri/Hyprland/Sway IPC, resolving `#15` & `#21`), Linux tray & autostart, `packaging/linux/zenrpc.desktop`, and Linux build/release jobs in `ci.yml` & `release.yml`.
+
+---
+
+## Cost-Efficient Swarm + `/goal` Execution Blueprint (R1 → R4)
+
+Designed to finish the entire Windows `v1.0.0-rust` migration (`#25`–`#31`) autonomously with minimal token spend, zero `Cargo.toml` merge conflicts, and zero duplicate Rust compilations.
+
+### Core Cost-Saving Rules
+1. **Cap at 3 reusable workers (instead of 1 worker per issue):** Reuse `core-worker` and `win-worker` across Wave 1 → Wave 2 so they keep warm context instead of re-reading `AGENTS.md` and the spec from scratch.
+2. **Coordinator pre-pins `Cargo.toml` + trait/type contracts once (Wave 0):** Only the coordinator edits `Cargo.toml` and `src/lib.rs`, preventing merge conflicts and preventing 3 workers from downloading/rebuilding `eframe` + `windows` separately.
+3. **Share `CARGO_TARGET_DIR` across `workspace: "share"` worktrees:** Workers pass `CARGO_TARGET_DIR=<repo_root>/target` when running `cargo test` / `cargo clippy` so compiled crates are reused across worktrees instead of rebuilding from scratch (~3x faster, fewer polling turns).
+4. **Disjoint file ownership per worker:** No two active workers ever touch the same file.
+5. **Kill each worker immediately after landing its branch** into `v1-rust` so idle workers do not accumulate context.
+
+### Execution Waves & File Ownership
+
+| Wave | Owner / Worker | Workspace | Issues | Exclusive Files Owned | Skills to Load |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Wave 0** *(Prep)* | `coordinator` | main (`v1-rust`) | Prep | `Cargo.toml`, `Cargo.lock`, `src/lib.rs`, interface stubs (`src/config.rs`, `src/detector/mod.rs`, `src/engine.rs` signatures only) + pre-fetch/check crates | `systems-polyglot-engineering [skill]` |
+| **Wave 1** *(Parallel × 2)* | `core-worker` | `share` | **#25 (R1.1)** + **#26 (R1.2)** | `src/config.rs`, `src/mappings.rs`, `tests/config_tests.rs`, `tests/mappings_tests.rs` | `test-driven-development [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| **Wave 1** *(Parallel × 2)* | `win-worker` | `share` | **#28 (R2.1)** | `src/detector/mod.rs`, `src/detector/windows.rs`, `tests/detector_tests.rs` | `systems-polyglot-engineering [skill]`, `test-driven-development [skill]`, `security-and-hardening [skill]` |
+| **Sync 1** | `coordinator` | main (`v1-rust`) | Land Wave 1 | Merge `core-worker` + `win-worker` into `v1-rust`, run `cargo test`, commit `#25`, `#26`, `#28` | `verification-before-completion [skill]` |
+| **Wave 2** *(Parallel × 3)* | `core-worker` *(reused)* | `share` | **#27 (R1.3)** | `src/rpc.rs`, `src/engine.rs`, `tests/engine_tests.rs` | `test-driven-development [skill]`, `systems-polyglot-engineering [skill]`, `ponytail [skill]` |
+| **Wave 2** *(Parallel × 3)* | `win-worker` *(reused)* | `share` | **#29 (R3.1)** | `src/platform.rs`, `src/tray.rs`, `tests/cli_tests.rs` | `systems-polyglot-engineering [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| **Wave 2** *(Parallel × 3)* | `gui-worker` *(new)* | `share` | **#30 (R3.2)** | `assets/fonts/*`, `src/gui/*` (`mod.rs`, `theme.rs`, `icons.rs`, `dashboard.rs`, `mappings.rs`, `settings.rs`), `tests/gui_tests.rs` | `frontend-design [skill]`, `ui-ux-pro-max [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| **Sync 2 + Wave 3** | `coordinator` *(all 3 workers killed after merge)* | main (`v1-rust`) | Wire `src/main.rs` + **#31 (R4.1)** | `src/main.rs`, `src/lib.rs`, `.github/workflows/release.yml`, `docs/ROADMAP.md`, `README.md` | `verification-before-completion [skill]`, `code-review-and-quality [skill]`, `github-pr-ci-audit [skill]`, `finishing-a-development-branch [skill]` |
+
+### Recommended Model Allocation (Cost vs. Quality)
+- **`coordinator` & `gui-worker`:** Primary strong model (critical for integration correctness, anti-AI-slop UI quality, and final review).
+- **`core-worker` & `win-worker`:** Balanced/fast coding model (or default model if quota allows) — Rust's compiler + `clippy -D warnings` + TDD tests provide an exact mechanical safety net.
+
+### Done Criteria & User Notification Gate (`/goal`)
+Before finishing and notifying the user, the coordinator MUST confirm fresh exit code `0` for:
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --all-targets -- -D warnings`
+3. `cargo test --all-targets`
+4. `cargo build --release` (recording `target/release/zenrpc.exe` size in MB)
+5. Live Windows smoke check of `target/release/zenrpc.exe` (`--help`, `--headless`, `--gui`/`--minimized` startup + Working Set / Private Bytes measurement)
+6. Update `docs/ROADMAP.md`, commit & push `v1-rust`, close completed issues (`#25`–`#30` on `v1-rust`; `#31` & `#18` + merge `v1-rust -> main` + tag `v1.0.0-rust` only when explicitly authorized in the user's `/goal` instruction), then send a concise completion report to the user.
