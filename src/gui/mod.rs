@@ -172,10 +172,11 @@ struct ZenRpcApp {
     dashboard_note: Option<(String, bool)>,
     startup_config_warning: Option<String>,
     visible: bool,
-    initial_hide_pending: bool,
+    hide_enforce_ticks: u8,
     quitting: bool,
     shutdown_sent: bool,
     last_config_version: u64,
+    last_reload_seq: u64,
     pending_self_config_updates: u64,
     pending_manual_reload: bool,
 }
@@ -198,7 +199,9 @@ impl ZenRpcApp {
         let autostart_enabled = crate::platform::is_autostart_enabled();
         let settings_form =
             SettingsForm::from_config_with_autostart(&initial_config, autostart_enabled);
-        let last_config_version = engine.snapshot().config_version;
+        let snap = engine.snapshot();
+        let last_config_version = snap.config_version;
+        let last_reload_seq = snap.reload_seq;
 
         Self {
             active_tab: ActiveTab::Activity,
@@ -217,10 +220,11 @@ impl ZenRpcApp {
             dashboard_note: None,
             startup_config_warning: startup_config_error,
             visible,
-            initial_hide_pending: !visible,
+            hide_enforce_ticks: if !visible { 12 } else { 0 },
             quitting: false,
             shutdown_sent: false,
             last_config_version,
+            last_reload_seq,
             pending_self_config_updates: 0,
             pending_manual_reload: false,
         }
@@ -327,7 +331,7 @@ impl eframe::App for ZenRpcApp {
             match cmd {
                 UiCommand::ShowWindow => {
                     self.visible = true;
-                    self.initial_hide_pending = false;
+                    self.hide_enforce_ticks = 0;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -342,15 +346,11 @@ impl eframe::App for ZenRpcApp {
             }
         }
 
-        // Enforce hidden state when launched with `--minimized` (or hidden to tray):
-        // on Windows, `eframe`/`winit` may make the native viewport visible after frame 0
-        // even when `ViewportBuilder::with_visible(false)` was requested.
-        if !self.visible {
-            if self.initial_hide_pending {
-                self.initial_hide_pending = false;
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            }
-            if crate::platform::hide_own_window("ZenRPC") {
+        // Enforce hidden state for the first few ticks after `--minimized` startup (or hiding to
+        // tray) on Windows, where `eframe`/`winit` may make the native viewport visible after frame 0.
+        if !self.visible && self.hide_enforce_ticks > 0 {
+            self.hide_enforce_ticks -= 1;
+            if crate::platform::hide_own_window("ZenRPC") || self.hide_enforce_ticks == 11 {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             }
         }
@@ -360,6 +360,7 @@ impl eframe::App for ZenRpcApp {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 self.visible = false;
+                self.hide_enforce_ticks = 4;
             } else {
                 self.quitting = true;
                 self.send_shutdown_once();
@@ -385,6 +386,11 @@ impl eframe::App for ZenRpcApp {
         }
 
         let snapshot = self.engine.snapshot();
+        let reload_completed = snapshot.reload_seq != self.last_reload_seq;
+        if reload_completed {
+            self.last_reload_seq = snapshot.reload_seq;
+        }
+
         if snapshot.config_version != self.last_config_version {
             let delta = snapshot
                 .config_version
@@ -420,7 +426,8 @@ impl eframe::App for ZenRpcApp {
                     }
                 }
             }
-        } else if self.pending_manual_reload && snapshot.last_error.is_some() {
+        } else if reload_completed && self.pending_manual_reload {
+            // Engine finished handling ReloadConfig without advancing config_version (reload failed).
             self.pending_manual_reload = false;
         }
 
@@ -499,6 +506,7 @@ impl eframe::App for ZenRpcApp {
                         &self.config_path,
                         &self.catalog,
                         self.catalog_revision,
+                        self.startup_config_warning.is_some(),
                         &mut self.icons,
                     ) {
                         self.apply_mappings_config(next_cfg);
@@ -510,6 +518,7 @@ impl eframe::App for ZenRpcApp {
                         &self.config,
                         &self.config_path,
                         self.custom_config_override.as_deref(),
+                        self.startup_config_warning.is_some(),
                     ) {
                         self.apply_settings_config(next_cfg);
                     }

@@ -213,6 +213,8 @@ impl MappingModalState {
     }
 }
 
+const STARTUP_CORRUPT_SAVE_BLOCKED_MSG: &str = "Configuration failed to load on startup. Click Reload config on the Activity tab first to load your repaired config.json before saving.";
+
 impl MappingsState {
     /// Returns `true` while a search debounce timer is actively waiting to fire.
     pub fn has_pending_debounce(&self) -> bool {
@@ -226,6 +228,7 @@ impl MappingsState {
     }
 
     /// Renders the Mappings tab and returns `Some(updated_config)` whenever mappings change.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -233,6 +236,7 @@ impl MappingsState {
         config_path: &Path,
         catalog: &MappingCatalog,
         catalog_revision: u64,
+        startup_config_blocked: bool,
         icons: &mut IconStore,
     ) -> Option<AppConfig> {
         let mut updated_config = None;
@@ -626,39 +630,52 @@ impl MappingsState {
         }
 
         if let Some(remove_key) = key_to_remove {
-            let mut next_cfg = config.clone();
-            next_cfg.custom_mappings.remove(&remove_key);
-            let lower = remove_key.to_ascii_lowercase();
-            next_cfg
-                .custom_mappings
-                .retain(|k, _| k.trim().to_ascii_lowercase() != lower);
+            if startup_config_blocked {
+                self.feedback = Some((STARTUP_CORRUPT_SAVE_BLOCKED_MSG.to_string(), true));
+            } else {
+                let mut next_cfg = config.clone();
+                next_cfg.custom_mappings.remove(&remove_key);
+                let lower = remove_key.to_ascii_lowercase();
+                next_cfg
+                    .custom_mappings
+                    .retain(|k, _| k.trim().to_ascii_lowercase() != lower);
 
-            match save_config_safely(&next_cfg, config_path) {
-                Ok(()) => {
-                    self.feedback =
-                        Some((format!("Removed custom mapping '{remove_key}'."), false));
-                    updated_config = Some(next_cfg);
-                }
-                Err(err) => {
-                    self.feedback = Some((err, true));
+                match save_config_safely(&next_cfg, config_path) {
+                    Ok(()) => {
+                        self.feedback =
+                            Some((format!("Removed custom mapping '{remove_key}'."), false));
+                        updated_config = Some(next_cfg);
+                    }
+                    Err(err) => {
+                        self.feedback = Some((err, true));
+                    }
                 }
             }
         }
 
         // Focused Add/Edit Mapping modal dialog (Esc closes).
-        if let Some(saved_cfg) = self.show_modal(ui.ctx(), config, config_path, catalog, icons) {
+        if let Some(saved_cfg) = self.show_modal(
+            ui.ctx(),
+            config,
+            config_path,
+            catalog,
+            startup_config_blocked,
+            icons,
+        ) {
             updated_config = Some(saved_cfg);
         }
 
         updated_config
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn show_modal(
         &mut self,
         ctx: &egui::Context,
         config: &AppConfig,
         config_path: &Path,
         catalog: &MappingCatalog,
+        startup_config_blocked: bool,
         icons: &mut IconStore,
     ) -> Option<AppConfig> {
         let mut close_modal = false;
@@ -811,34 +828,40 @@ impl MappingsState {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
 
                         if theme::primary_button(ui, "Save mapping").clicked() {
-                            match apply_mapping_edit(
-                                form.original_key.as_deref(),
-                                &form.process_key,
-                                &form.display_name,
-                                &form.icon_key,
-                                &form.detail,
-                                config,
-                                catalog,
-                            ) {
-                                Ok((next_cfg, saved_key, reverted_to_default)) => {
-                                    match save_config_safely(&next_cfg, config_path) {
-                                        Ok(()) => {
-                                            let msg = if reverted_to_default {
-                                                format!("Using built-in default for '{saved_key}'.")
-                                            } else {
-                                                format!("Saved mapping for '{saved_key}'.")
-                                            };
-                                            self.feedback = Some((msg, false));
-                                            updated_config = Some(next_cfg);
-                                            close_modal = true;
-                                        }
-                                        Err(err) => {
-                                            form.error = Some(err);
+                            if startup_config_blocked {
+                                form.error = Some(STARTUP_CORRUPT_SAVE_BLOCKED_MSG.to_string());
+                            } else {
+                                match apply_mapping_edit(
+                                    form.original_key.as_deref(),
+                                    &form.process_key,
+                                    &form.display_name,
+                                    &form.icon_key,
+                                    &form.detail,
+                                    config,
+                                    catalog,
+                                ) {
+                                    Ok((next_cfg, saved_key, reverted_to_default)) => {
+                                        match save_config_safely(&next_cfg, config_path) {
+                                            Ok(()) => {
+                                                let msg = if reverted_to_default {
+                                                    format!(
+                                                        "Using built-in default for '{saved_key}'."
+                                                    )
+                                                } else {
+                                                    format!("Saved mapping for '{saved_key}'.")
+                                                };
+                                                self.feedback = Some((msg, false));
+                                                updated_config = Some(next_cfg);
+                                                close_modal = true;
+                                            }
+                                            Err(err) => {
+                                                form.error = Some(err);
+                                            }
                                         }
                                     }
-                                }
-                                Err(err) => {
-                                    form.error = Some(err);
+                                    Err(err) => {
+                                        form.error = Some(err);
+                                    }
                                 }
                             }
                         }

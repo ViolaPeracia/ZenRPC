@@ -27,6 +27,155 @@ fn normalize_client_id_input(raw: &str) -> &str {
     }
 }
 
+/// Abstraction over OS autostart persistence so Settings save + Registry rollback flows
+/// can be unit-tested offline without mutating the real Windows Registry.
+pub trait AutostartBackend {
+    fn read_command(&self) -> Option<String>;
+    fn desired_command(&self, custom_config: Option<&Path>) -> Option<String>;
+    fn apply(&mut self, enabled: bool, custom_config: Option<&Path>) -> Result<(), String>;
+    fn restore(&mut self, previous: Option<&str>) -> Result<(), String>;
+    fn is_enabled(&self) -> bool;
+}
+
+struct SystemAutostartBackend;
+
+impl AutostartBackend for SystemAutostartBackend {
+    fn read_command(&self) -> Option<String> {
+        platform::read_autostart_command()
+    }
+
+    fn desired_command(&self, custom_config: Option<&Path>) -> Option<String> {
+        std::env::current_exe()
+            .ok()
+            .map(|exe| platform::format_autostart_command(&exe, custom_config))
+    }
+
+    fn apply(&mut self, enabled: bool, custom_config: Option<&Path>) -> Result<(), String> {
+        let exe_path = std::env::current_exe()
+            .map_err(|err| format!("could not resolve executable path: {err}"))?;
+        platform::set_autostart(enabled, &exe_path, custom_config)
+    }
+
+    fn restore(&mut self, previous: Option<&str>) -> Result<(), String> {
+        platform::restore_autostart_command(previous)
+    }
+
+    fn is_enabled(&self) -> bool {
+        platform::is_autostart_enabled()
+    }
+}
+
+/// Outcome of persisting validated settings together with OS autostart synchronization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsSaveOutcome {
+    pub saved_config: Option<AppConfig>,
+    pub effective_autostart: bool,
+    pub message: String,
+    pub is_error: bool,
+}
+
+/// Persists `next_cfg` safely while coordinating Windows Registry autostart updates and rollback.
+///
+/// - Refuses to save while `startup_config_blocked` is true (prevents overwriting a repaired file
+///   with in-memory defaults before the user clicks Reload config).
+/// - Verifies `config_path` is not corrupt JSON before touching the Registry.
+/// - Rolls back the previous Registry value (and surfaces a warning if rollback fails) if saving
+///   `config.json` fails.
+pub fn persist_settings_with_autostart<F>(
+    mut next_cfg: AppConfig,
+    config_path: &Path,
+    custom_config_override: Option<&Path>,
+    startup_config_blocked: bool,
+    backend: &mut dyn AutostartBackend,
+    save_fn: F,
+) -> SettingsSaveOutcome
+where
+    F: FnOnce(&AppConfig, &Path) -> Result<(), String>,
+{
+    if startup_config_blocked {
+        return SettingsSaveOutcome {
+            saved_config: None,
+            effective_autostart: backend.is_enabled(),
+            message: "Configuration failed to load on startup. Click Reload config on the Activity tab first to load your repaired config.json before saving.".to_string(),
+            is_error: true,
+        };
+    }
+
+    if let Err(err) = verify_config_not_corrupt(config_path) {
+        return SettingsSaveOutcome {
+            saved_config: None,
+            effective_autostart: backend.is_enabled(),
+            message: err,
+            is_error: true,
+        };
+    }
+
+    let prev_registry_cmd = backend.read_command();
+    let desired_cmd = backend.desired_command(custom_config_override);
+    let needs_registry_update = if next_cfg.start_on_login {
+        desired_cmd
+            .as_deref()
+            .is_none_or(|desired| prev_registry_cmd.as_deref() != Some(desired))
+    } else {
+        prev_registry_cmd.is_some()
+    };
+
+    let mut registry_modified = false;
+    let autostart_warning = if needs_registry_update {
+        match backend.apply(next_cfg.start_on_login, custom_config_override) {
+            Ok(()) => {
+                registry_modified = true;
+                None
+            }
+            Err(warn) => {
+                next_cfg.start_on_login = backend.is_enabled();
+                Some(warn)
+            }
+        }
+    } else {
+        None
+    };
+
+    match save_fn(&next_cfg, config_path) {
+        Ok(()) => {
+            let effective_autostart = next_cfg.start_on_login;
+            let (message, is_error) = match autostart_warning {
+                Some(warn) => (
+                    format!("Settings saved, but autostart failed: {warn}"),
+                    true,
+                ),
+                None => ("Settings saved.".to_string(), false),
+            };
+            SettingsSaveOutcome {
+                saved_config: Some(next_cfg),
+                effective_autostart,
+                message,
+                is_error,
+            }
+        }
+        Err(err) => {
+            let mut msg = err;
+            if registry_modified
+                && let Err(rollback_err) = backend.restore(prev_registry_cmd.as_deref())
+            {
+                tracing::warn!(
+                    error = %rollback_err,
+                    "failed to roll back Windows autostart Registry value after config save error"
+                );
+                msg = format!(
+                    "{msg} Warning: could not revert Start with Windows in Registry ({rollback_err})."
+                );
+            }
+            SettingsSaveOutcome {
+                saved_config: None,
+                effective_autostart: backend.is_enabled(),
+                message: msg,
+                is_error: true,
+            }
+        }
+    }
+}
+
 /// Editable form backing the Settings tab.
 #[derive(Debug, Clone)]
 pub struct SettingsForm {
@@ -61,13 +210,6 @@ impl SettingsForm {
             saved_autostart: start_on_login,
             feedback: None,
         }
-    }
-
-    /// Returns the current inline status message, if any.
-    pub fn feedback(&self) -> Option<(&str, bool)> {
-        self.feedback
-            .as_ref()
-            .map(|(msg, err)| (msg.as_str(), *err))
     }
 
     /// Returns `true` when any editable field differs from `current_config` or saved autostart state.
@@ -144,6 +286,7 @@ impl SettingsForm {
         current_config: &AppConfig,
         config_path: &Path,
         custom_config_override: Option<&Path>,
+        startup_config_blocked: bool,
     ) -> Option<AppConfig> {
         let mut updated_config = None;
         let mut edited = false;
@@ -294,84 +437,24 @@ impl SettingsForm {
 
             if theme::primary_button(ui, "Save changes").clicked() {
                 match self.parse_and_validate(current_config) {
-                    Ok(mut next_cfg) => {
-                        // Fail fast on corrupt config.json BEFORE touching the Windows Registry.
-                        if let Err(err) = verify_config_not_corrupt(config_path) {
-                            self.feedback = Some((err, true));
-                        } else {
-                            let prev_registry_cmd = platform::read_autostart_command();
-                            let desired_cmd = std::env::current_exe().ok().map(|exe| {
-                                platform::format_autostart_command(&exe, custom_config_override)
-                            });
-                            let needs_registry_update = if next_cfg.start_on_login {
-                                prev_registry_cmd.as_deref() != desired_cmd.as_deref()
-                            } else {
-                                prev_registry_cmd.is_some()
-                            };
-
-                            // Sync Registry before saving so Registry failures never persist
-                            // `start_on_login: true`, and roll back Registry if saving config fails.
-                            let mut registry_modified = false;
-                            let autostart_warning = if needs_registry_update {
-                                match sync_autostart(
-                                    next_cfg.start_on_login,
-                                    custom_config_override,
-                                ) {
-                                    None => {
-                                        registry_modified = true;
-                                        None
-                                    }
-                                    Some(warn) => {
-                                        let actual = platform::is_autostart_enabled();
-                                        next_cfg.start_on_login = actual;
-                                        self.start_on_login = actual;
-                                        Some(warn)
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-
-                            match save_config_safely(&next_cfg, config_path) {
-                                Ok(()) => {
-                                    self.client_id = next_cfg.client_id.clone();
-                                    self.update_interval_text =
-                                        next_cfg.update_interval.to_string();
-                                    self.reconnect_delay_text =
-                                        next_cfg.reconnect_delay.to_string();
-                                    self.saved_autostart = next_cfg.start_on_login;
-                                    self.feedback = match autostart_warning {
-                                        Some(warn) => Some((
-                                            format!("Settings saved, but autostart failed: {warn}"),
-                                            true,
-                                        )),
-                                        None => Some(("Settings saved.".to_string(), false)),
-                                    };
-                                    updated_config = Some(next_cfg);
-                                }
-                                Err(err) => {
-                                    let mut msg = err;
-                                    if registry_modified {
-                                        if let Err(rollback_err) =
-                                            platform::restore_autostart_command(
-                                                prev_registry_cmd.as_deref(),
-                                            )
-                                        {
-                                            tracing::warn!(
-                                                error = %rollback_err,
-                                                "failed to roll back Windows autostart Registry value after config save error"
-                                            );
-                                            msg = format!(
-                                                "{msg} Warning: could not revert Start with Windows in Registry ({rollback_err})."
-                                            );
-                                        }
-                                        let actual = platform::is_autostart_enabled();
-                                        self.saved_autostart = actual;
-                                        self.start_on_login = actual;
-                                    }
-                                    self.feedback = Some((msg, true));
-                                }
-                            }
+                    Ok(next_cfg) => {
+                        let mut backend = SystemAutostartBackend;
+                        let outcome = persist_settings_with_autostart(
+                            next_cfg,
+                            config_path,
+                            custom_config_override,
+                            startup_config_blocked,
+                            &mut backend,
+                            save_config_safely,
+                        );
+                        self.start_on_login = outcome.effective_autostart;
+                        self.saved_autostart = outcome.effective_autostart;
+                        self.feedback = Some((outcome.message, outcome.is_error));
+                        if let Some(saved) = outcome.saved_config {
+                            self.client_id = saved.client_id.clone();
+                            self.update_interval_text = saved.update_interval.to_string();
+                            self.reconnect_delay_text = saved.reconnect_delay.to_string();
+                            updated_config = Some(saved);
                         }
                     }
                     Err(err) => {
@@ -488,12 +571,4 @@ fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
         });
     });
     changed
-}
-
-fn sync_autostart(enabled: bool, custom_config_override: Option<&Path>) -> Option<String> {
-    let exe_path = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(err) => return Some(format!("could not resolve executable path: {err}")),
-    };
-    platform::set_autostart(enabled, &exe_path, custom_config_override).err()
 }

@@ -49,6 +49,8 @@ pub struct EngineSnapshot {
     pub session_start_unix: Option<i64>,
     pub last_error: Option<String>,
     pub config_version: u64,
+    pub reload_seq: u64,
+    pub last_reload_error: Option<String>,
 }
 
 /// Thread-safe handle used by GUI and tray code to communicate with the engine actor.
@@ -131,6 +133,8 @@ pub struct PresenceEngine {
     next_reconnect_unix: Option<i64>,
     last_error: Option<String>,
     config_version: u64,
+    reload_seq: u64,
+    last_reload_error: Option<String>,
 }
 
 /// Local foreground-window polling interval (seconds), decoupled from Discord's 15s IPC rate limit
@@ -193,6 +197,8 @@ impl PresenceEngine {
             next_reconnect_unix: None,
             last_error: None,
             config_version: 0,
+            reload_seq: 0,
+            last_reload_error: None,
         }
     }
 
@@ -262,15 +268,21 @@ impl PresenceEngine {
                 true
             }
             EngineCommand::ReloadConfig => {
+                self.reload_seq = self.reload_seq.saturating_add(1);
                 match load_config(&self.config_path) {
-                    Ok(new_cfg) => self.apply_config(new_cfg, now_unix),
+                    Ok(new_cfg) => {
+                        self.last_reload_error = None;
+                        self.apply_config(new_cfg, now_unix);
+                    }
                     Err(err) => {
+                        let err_msg = err.to_string();
                         tracing::error!(
                             path = %self.config_path.display(),
-                            error = %err,
+                            error = %err_msg,
                             "failed to reload config.json; keeping active configuration"
                         );
-                        self.last_error = Some(err.to_string());
+                        self.last_reload_error = Some(err_msg.clone());
+                        self.last_error = Some(err_msg);
                         self.publish_snapshot();
                     }
                 }
@@ -603,6 +615,8 @@ impl PresenceEngine {
             session_start_unix,
             last_error: self.last_error.clone(),
             config_version: self.config_version,
+            reload_seq: self.reload_seq,
+            last_reload_error: self.last_reload_error.clone(),
         }
     }
 

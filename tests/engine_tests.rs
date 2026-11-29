@@ -464,6 +464,11 @@ fn corrupt_reload_config_preserves_active_config_and_sets_last_error() {
 
     engine.handle_command_at(EngineCommand::ReloadConfig, 7_010);
     let snap = engine.snapshot();
+    assert_eq!(snap.reload_seq, 1, "failed reload must advance reload_seq");
+    assert!(
+        snap.last_reload_error.is_some(),
+        "failed reload must populate last_reload_error"
+    );
     assert!(
         snap.last_error.is_some(),
         "corrupt ReloadConfig must report error in snapshot.last_error"

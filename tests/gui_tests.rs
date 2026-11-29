@@ -16,7 +16,7 @@ use zenrpc::gui::mappings::{
     filter_mapping_rows, paginate_slice,
 };
 use zenrpc::gui::save_config_safely;
-use zenrpc::gui::settings::SettingsForm;
+use zenrpc::gui::settings::{AutostartBackend, SettingsForm, persist_settings_with_autostart};
 use zenrpc::gui::theme;
 use zenrpc::mappings::MappingCatalog;
 
@@ -475,4 +475,165 @@ fn theme_fonts_and_window_icon_initialize_offline() {
     assert_eq!(icon.width, 32);
     assert_eq!(icon.height, 32);
     assert_eq!(icon.rgba.len(), 32 * 32 * 4);
+}
+
+#[derive(Default)]
+struct MockAutostartBackend {
+    current: Option<String>,
+    desired: Option<String>,
+    apply_calls: usize,
+    restore_calls: Vec<Option<String>>,
+    fail_apply: Option<String>,
+    fail_restore: Option<String>,
+}
+
+impl AutostartBackend for MockAutostartBackend {
+    fn read_command(&self) -> Option<String> {
+        self.current.clone()
+    }
+
+    fn desired_command(&self, _custom_config: Option<&Path>) -> Option<String> {
+        self.desired.clone()
+    }
+
+    fn apply(&mut self, enabled: bool, _custom_config: Option<&Path>) -> Result<(), String> {
+        self.apply_calls += 1;
+        if let Some(err) = &self.fail_apply {
+            return Err(err.clone());
+        }
+        self.current = if enabled { self.desired.clone() } else { None };
+        Ok(())
+    }
+
+    fn restore(&mut self, previous: Option<&str>) -> Result<(), String> {
+        self.restore_calls.push(previous.map(str::to_string));
+        if let Some(err) = &self.fail_restore {
+            return Err(err.clone());
+        }
+        self.current = previous.map(str::to_string);
+        Ok(())
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.current.is_some()
+    }
+}
+
+#[test]
+fn settings_save_rolls_back_registry_on_config_error_and_blocks_corrupt_or_unreloaded_startup() {
+    let dir = tempdir().expect("tempdir");
+    let valid_cfg_path = dir.path().join("config.json");
+    fs::write(&valid_cfg_path, "{}").expect("write valid config");
+
+    // 1. Save failure after modifying Registry must roll back to the exact previous Registry value.
+    let mut backend = MockAutostartBackend {
+        current: Some("\"C:\\Old\\zenrpc.exe\" --minimized".to_string()),
+        desired: Some("\"C:\\New\\zenrpc.exe\" --minimized".to_string()),
+        ..MockAutostartBackend::default()
+    };
+    let next_cfg = AppConfig {
+        start_on_login: true,
+        ..AppConfig::default()
+    };
+    let outcome = persist_settings_with_autostart(
+        next_cfg.clone(),
+        &valid_cfg_path,
+        None,
+        false,
+        &mut backend,
+        |_, _| Err("Access is denied".to_string()),
+    );
+    assert!(outcome.saved_config.is_none());
+    assert!(outcome.is_error);
+    assert_eq!(backend.apply_calls, 1);
+    assert_eq!(
+        backend.restore_calls,
+        vec![Some("\"C:\\Old\\zenrpc.exe\" --minimized".to_string())]
+    );
+    assert_eq!(
+        backend.current.as_deref(),
+        Some("\"C:\\Old\\zenrpc.exe\" --minimized")
+    );
+
+    // 1b. If Registry rollback itself fails, surface a visible warning.
+    let mut failing_rollback = MockAutostartBackend {
+        current: None,
+        desired: Some("\"C:\\New\\zenrpc.exe\" --minimized".to_string()),
+        fail_restore: Some("Registry locked".to_string()),
+        ..MockAutostartBackend::default()
+    };
+    let rb_outcome = persist_settings_with_autostart(
+        next_cfg.clone(),
+        &valid_cfg_path,
+        None,
+        false,
+        &mut failing_rollback,
+        |_, _| Err("Disk full".to_string()),
+    );
+    assert!(rb_outcome.is_error);
+    assert!(
+        rb_outcome.message.contains("Registry locked"),
+        "expected rollback warning, got: {}",
+        rb_outcome.message
+    );
+
+    // 2. Corrupt config.json on disk must fail BEFORE touching Registry.
+    let corrupt_path = dir.path().join("corrupt.json");
+    fs::write(&corrupt_path, "{ broken").expect("write corrupt config");
+    let mut untouched_corrupt = MockAutostartBackend {
+        desired: Some("\"C:\\New\\zenrpc.exe\" --minimized".to_string()),
+        ..MockAutostartBackend::default()
+    };
+    let corrupt_outcome = persist_settings_with_autostart(
+        next_cfg.clone(),
+        &corrupt_path,
+        None,
+        false,
+        &mut untouched_corrupt,
+        save_config_safely,
+    );
+    assert!(corrupt_outcome.is_error);
+    assert_eq!(
+        untouched_corrupt.apply_calls, 0,
+        "corrupt config must not touch Registry"
+    );
+
+    // 3. startup_config_blocked=true (repaired on disk but not yet reloaded) must block save
+    //    and never overwrite repaired file or touch Registry.
+    let mut untouched_blocked = MockAutostartBackend {
+        desired: Some("\"C:\\New\\zenrpc.exe\" --minimized".to_string()),
+        ..MockAutostartBackend::default()
+    };
+    let blocked_outcome = persist_settings_with_autostart(
+        next_cfg.clone(),
+        &valid_cfg_path,
+        None,
+        true,
+        &mut untouched_blocked,
+        save_config_safely,
+    );
+    assert!(blocked_outcome.is_error);
+    assert!(blocked_outcome.message.contains("Reload config"));
+    assert_eq!(untouched_blocked.apply_calls, 0);
+
+    // 4. If desired_command() is None (e.g. current_exe() error), enabling start_on_login must
+    //    still invoke apply() and report failure instead of silently succeeding.
+    let mut broken_exe = MockAutostartBackend {
+        current: None,
+        desired: None,
+        fail_apply: Some("could not resolve executable path".to_string()),
+        ..MockAutostartBackend::default()
+    };
+    let exe_outcome = persist_settings_with_autostart(
+        next_cfg,
+        &valid_cfg_path,
+        None,
+        false,
+        &mut broken_exe,
+        |_, _| Ok(()),
+    );
+    assert_eq!(broken_exe.apply_calls, 1);
+    assert!(exe_outcome.is_error);
+    assert!(!exe_outcome.effective_autostart);
+    assert!(exe_outcome.message.contains("autostart failed"));
 }

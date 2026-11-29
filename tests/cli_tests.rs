@@ -102,6 +102,17 @@ fn mutex_name_for_config_scopes_by_config_path() {
             "Windows mutex scoping must be case-insensitive"
         );
     }
+
+    // Relative non-existent filename must hash identically to cwd.join(filename).
+    let rel_name = Path::new("nonexistent_zenrpc_mutex_probe.json");
+    let abs_from_cwd = std::env::current_dir()
+        .expect("cwd should resolve")
+        .join(rel_name);
+    assert_eq!(
+        mutex_name_for_config(rel_name),
+        mutex_name_for_config(&abs_from_cwd),
+        "relative non-existent config path must resolve via cwd consistently"
+    );
 }
 
 #[test]

@@ -152,23 +152,13 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 fn normalized_config_hash(config_path: &Path) -> u64 {
-    let resolved = std::fs::canonicalize(config_path).unwrap_or_else(|_| {
-        if let Some(parent) = config_path.parent()
-            && let Some(file_name) = config_path.file_name()
-            && let Ok(canon_parent) = std::fs::canonicalize(parent)
-        {
-            return canon_parent.join(file_name);
-        }
-        config_path.to_path_buf()
-    });
-
-    let raw = resolved.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let resolved = canonicalize_config_path(config_path);
+    let stripped = strip_verbatim_prefix(&resolved);
 
     #[cfg(windows)]
     let normalized = stripped.replace('/', "\\").to_ascii_lowercase();
     #[cfg(not(windows))]
-    let normalized = stripped.to_string();
+    let normalized = stripped;
 
     fnv1a_64(normalized.as_bytes())
 }
@@ -372,7 +362,7 @@ mod win32 {
     use crossbeam_channel::Sender;
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
-        HANDLE, HWND, WAIT_OBJECT_0,
+        HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
     };
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -384,10 +374,11 @@ mod win32 {
         INFINITE, OpenEventW, SetEvent, WaitForMultipleObjects,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_RESTORE,
+        SW_SHOW, SetForegroundWindow, ShowWindow,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{BOOL, PCWSTR};
 
     use super::{
         WakeCallback, format_autostart_command, mutex_name_for_config, wake_event_name_for_config,
@@ -592,20 +583,54 @@ mod win32 {
         false
     }
 
+    struct EnumOwnWindowCtx<'a> {
+        target_pid: u32,
+        target_title: &'a [u16],
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_own_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` was created from `&mut EnumOwnWindowCtx` in `find_own_window`
+        // and remains valid for the synchronous duration of `EnumWindows`.
+        let ctx = unsafe { &mut *(lparam.0 as *mut EnumOwnWindowCtx<'_>) };
+
+        let mut owner_pid = 0u32;
+        // SAFETY: `hwnd` is supplied by `EnumWindows` and `&mut owner_pid` is writable.
+        let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_pid)) };
+        if owner_pid != ctx.target_pid {
+            return BOOL(1);
+        }
+
+        let mut buf = [0u16; 256];
+        // SAFETY: `buf` is valid writable UTF-16 storage passed with its exact length.
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if len > 0 && &buf[..len as usize] == ctx.target_title {
+            ctx.found = Some(hwnd);
+            return BOOL(0);
+        }
+
+        BOOL(1)
+    }
+
     fn find_own_window(title: &str) -> Option<HWND> {
         if title.is_empty() || title.contains('\0') {
             return None;
         }
-        let title_wide = to_wide_null(title);
-        // SAFETY: `title_wide` is a NUL-terminated UTF-16 string valid for the call.
-        let hwnd = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_wide.as_ptr())) }.ok()?;
-        if hwnd.is_invalid() {
-            return None;
-        }
-        let mut owner_pid = 0u32;
-        // SAFETY: `hwnd` is non-null and `&mut owner_pid` is valid writable memory.
-        let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_pid)) };
-        (owner_pid == std::process::id()).then_some(hwnd)
+        let target_title: Vec<u16> = title.encode_utf16().collect();
+        let mut ctx = EnumOwnWindowCtx {
+            target_pid: std::process::id(),
+            target_title: &target_title,
+            found: None,
+        };
+        // SAFETY: `enum_own_window_proc` matches `WNDENUMPROC`, and `&mut ctx` stays alive
+        // on this stack frame for the entire synchronous `EnumWindows` call.
+        let _ = unsafe {
+            EnumWindows(
+                Some(enum_own_window_proc),
+                LPARAM(&mut ctx as *mut _ as isize),
+            )
+        };
+        ctx.found
     }
 
     pub(super) fn restore_and_focus_own_window(title: &str) {
@@ -618,7 +643,7 @@ mod win32 {
         let Some(hwnd) = find_own_window(title) else {
             return false;
         };
-        // SAFETY: `hwnd` was returned by `FindWindowW` and verified to belong to this process.
+        // SAFETY: `hwnd` was returned by `EnumWindows` and verified to belong to this process.
         if unsafe { IsWindowVisible(hwnd) }.as_bool() {
             // SAFETY: `hwnd` is a valid window owned by this process.
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -669,9 +694,6 @@ mod win32 {
         exe_path: &Path,
         custom_config: Option<&Path>,
     ) -> Result<(), String> {
-        let subkey_wide = to_wide_null(RUN_SUBKEY);
-        let value_wide = to_wide_null(RUN_VALUE_NAME);
-
         if enabled {
             if exe_path.as_os_str().is_empty() {
                 return Err("Executable path cannot be empty".to_string());
@@ -682,81 +704,9 @@ mod win32 {
                 return Err("Autostart paths cannot contain quote characters".to_string());
             }
             let cmd = format_autostart_command(exe_path, custom_config);
-            if cmd.contains('\0') {
-                return Err("Autostart command contains invalid NUL character".to_string());
-            }
-
-            let mut hkey = HKEY::default();
-            // SAFETY: `subkey_wide` is NUL-terminated UTF-16 and `&mut hkey` is writable.
-            // Returned key handle is wrapped immediately in `OwnedRegKey`.
-            let status = unsafe {
-                RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    PCWSTR(subkey_wide.as_ptr()),
-                    None,
-                    PCWSTR::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_SET_VALUE,
-                    None,
-                    &mut hkey,
-                    None,
-                )
-            };
-            if status != ERROR_SUCCESS {
-                return Err(format!("RegCreateKeyExW failed with error {}", status.0));
-            }
-            let key = OwnedRegKey(hkey);
-
-            let cmd_bytes: Vec<u8> = to_wide_null(&cmd)
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect();
-
-            // SAFETY: `key.0` is an open HKCU key with `KEY_SET_VALUE`, `value_wide` is
-            // NUL-terminated UTF-16, and `cmd_bytes` contains NUL-terminated UTF-16LE bytes.
-            let set_status = unsafe {
-                RegSetValueExW(
-                    key.0,
-                    PCWSTR(value_wide.as_ptr()),
-                    None,
-                    REG_SZ,
-                    Some(&cmd_bytes),
-                )
-            };
-            if set_status != ERROR_SUCCESS {
-                return Err(format!("RegSetValueExW failed with error {}", set_status.0));
-            }
-            Ok(())
+            restore_autostart_command(Some(&cmd))
         } else {
-            let mut hkey = HKEY::default();
-            // SAFETY: `subkey_wide` is NUL-terminated UTF-16 and `&mut hkey` is writable.
-            let status = unsafe {
-                RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    PCWSTR(subkey_wide.as_ptr()),
-                    None,
-                    KEY_SET_VALUE,
-                    &mut hkey,
-                )
-            };
-            if status == ERROR_FILE_NOT_FOUND {
-                return Ok(());
-            }
-            if status != ERROR_SUCCESS {
-                return Err(format!("RegOpenKeyExW failed with error {}", status.0));
-            }
-            let key = OwnedRegKey(hkey);
-
-            // SAFETY: `key.0` is open with `KEY_SET_VALUE` and `value_wide` is NUL-terminated.
-            let del_status = unsafe { RegDeleteValueW(key.0, PCWSTR(value_wide.as_ptr())) };
-            if del_status == ERROR_SUCCESS || del_status == ERROR_FILE_NOT_FOUND {
-                Ok(())
-            } else {
-                Err(format!(
-                    "RegDeleteValueW failed with error {}",
-                    del_status.0
-                ))
-            }
+            restore_autostart_command(None)
         }
     }
 
