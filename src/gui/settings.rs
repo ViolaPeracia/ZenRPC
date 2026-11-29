@@ -6,7 +6,8 @@ use std::path::Path;
 use egui::{Align, Align2, Label, Layout, RichText, ScrollArea, TextEdit, Ui, Vec2};
 
 use crate::config::{
-    AppConfig, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, icons_dir_for_config,
+    AppConfig, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS,
+    icons_dir_for_config,
 };
 use crate::gui::{save_config_safely, theme};
 use crate::platform;
@@ -25,8 +26,14 @@ pub struct SettingsForm {
 }
 
 impl SettingsForm {
-    /// Initializes form fields from an active [`AppConfig`].
+    /// Initializes form fields from an active [`AppConfig`], optionally syncing
+    /// `start_on_login` with the actual OS autostart registry state.
     pub fn from_config(cfg: &AppConfig) -> Self {
+        Self::from_config_with_autostart(cfg, cfg.start_on_login)
+    }
+
+    /// Initializes form fields from an active [`AppConfig`] with an explicit OS autostart state.
+    pub fn from_config_with_autostart(cfg: &AppConfig, start_on_login: bool) -> Self {
         Self {
             client_id: cfg.client_id.clone(),
             update_interval_text: cfg.update_interval.to_string(),
@@ -34,12 +41,20 @@ impl SettingsForm {
             clear_on_idle: cfg.clear_on_idle,
             show_window_title: cfg.show_window_title,
             minimize_to_tray: cfg.minimize_to_tray,
-            start_on_login: cfg.start_on_login,
+            start_on_login,
             feedback: None,
         }
     }
 
-    /// Validates form fields and builds an updated [`AppConfig`], preserving values > 120s.
+    /// Returns the current inline status message, if any.
+    pub fn feedback(&self) -> Option<(&str, bool)> {
+        self.feedback
+            .as_ref()
+            .map(|(msg, err)| (msg.as_str(), *err))
+    }
+
+    /// Validates form fields and builds an updated [`AppConfig`], preserving values > 120s
+    /// up to [`MAX_INTERVAL_SECS`].
     pub fn parse_and_validate(&self, base: &AppConfig) -> Result<AppConfig, String> {
         let update_interval = self
             .update_interval_text
@@ -51,6 +66,11 @@ impl SettingsForm {
                 "Update interval must be at least {MIN_UPDATE_INTERVAL_SECS} seconds (Discord rate limit)."
             ));
         }
+        if update_interval > MAX_INTERVAL_SECS {
+            return Err(format!(
+                "Update interval must be at most {MAX_INTERVAL_SECS} seconds (24 hours)."
+            ));
+        }
 
         let reconnect_delay = self
             .reconnect_delay_text
@@ -60,6 +80,11 @@ impl SettingsForm {
         if reconnect_delay < MIN_RECONNECT_DELAY_SECS {
             return Err(format!(
                 "Reconnect delay must be at least {MIN_RECONNECT_DELAY_SECS} seconds."
+            ));
+        }
+        if reconnect_delay > MAX_INTERVAL_SECS {
+            return Err(format!(
+                "Reconnect delay must be at most {MAX_INTERVAL_SECS} seconds (24 hours)."
             ));
         }
 
@@ -81,6 +106,7 @@ impl SettingsForm {
         ui: &mut Ui,
         current_config: &AppConfig,
         config_path: &Path,
+        custom_config_override: Option<&Path>,
     ) -> Option<AppConfig> {
         let mut updated_config = None;
 
@@ -165,27 +191,40 @@ impl SettingsForm {
 
                     if theme::primary_button(ui, "Save changes").clicked() {
                         match self.parse_and_validate(current_config) {
-                            Ok(next_cfg) => match save_config_safely(&next_cfg, config_path) {
-                                Ok(()) => {
-                                    let autostart_warning = sync_autostart(next_cfg.start_on_login);
-                                    self.client_id = next_cfg.client_id.clone();
-                                    self.update_interval_text =
-                                        next_cfg.update_interval.to_string();
-                                    self.reconnect_delay_text =
-                                        next_cfg.reconnect_delay.to_string();
-                                    self.feedback = match autostart_warning {
-                                        Some(warn) => Some((
-                                            format!("Settings saved, but autostart failed: {warn}"),
-                                            true,
-                                        )),
-                                        None => Some(("Settings saved.".to_string(), false)),
-                                    };
-                                    updated_config = Some(next_cfg);
+                            Ok(mut next_cfg) => {
+                                // Sync Windows Registry autostart BEFORE persisting config.json so
+                                // a registry failure never leaves start_on_login saved as enabled.
+                                let autostart_warning =
+                                    sync_autostart(next_cfg.start_on_login, custom_config_override);
+                                if autostart_warning.is_some() {
+                                    let actual = platform::is_autostart_enabled();
+                                    next_cfg.start_on_login = actual;
+                                    self.start_on_login = actual;
                                 }
-                                Err(err) => {
-                                    self.feedback = Some((err, true));
+
+                                match save_config_safely(&next_cfg, config_path) {
+                                    Ok(()) => {
+                                        self.client_id = next_cfg.client_id.clone();
+                                        self.update_interval_text =
+                                            next_cfg.update_interval.to_string();
+                                        self.reconnect_delay_text =
+                                            next_cfg.reconnect_delay.to_string();
+                                        self.feedback = match autostart_warning {
+                                            Some(warn) => Some((
+                                                format!(
+                                                    "Settings saved, but autostart failed: {warn}"
+                                                ),
+                                                true,
+                                            )),
+                                            None => Some(("Settings saved.".to_string(), false)),
+                                        };
+                                        updated_config = Some(next_cfg);
+                                    }
+                                    Err(err) => {
+                                        self.feedback = Some((err, true));
+                                    }
                                 }
-                            },
+                            }
                             Err(err) => {
                                 self.feedback = Some((err, true));
                             }
@@ -292,10 +331,10 @@ fn toggle_row(ui: &mut Ui, label: &str, value: &mut bool) {
     });
 }
 
-fn sync_autostart(enabled: bool) -> Option<String> {
+fn sync_autostart(enabled: bool, custom_config_override: Option<&Path>) -> Option<String> {
     let exe_path = match std::env::current_exe() {
         Ok(path) => path,
         Err(err) => return Some(format!("could not resolve executable path: {err}")),
     };
-    platform::set_autostart(enabled, &exe_path).err()
+    platform::set_autostart(enabled, &exe_path, custom_config_override).err()
 }

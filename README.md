@@ -16,7 +16,7 @@ A lightweight native desktop utility written in Rust that detects your focused w
 - **Native Rust GUI & System Tray:** Clean dark dashboard built with `egui`/`eframe` alongside a dynamic Blurple/Red system tray icon (`--gui`, `--minimized`, `--tray`, `--headless`).
 - **Resilient Discord reconnect:** Starts cleanly even when Discord is closed and reconnects automatically whenever Discord launches or restarts.
 - **Smart per-app timers & Lock mode:** Resets elapsed time when switching apps, keeps it continuous across tabs/files inside the same app, and locks cleanly onto your active work app without locking onto ZenRPC itself.
-- **152 built-in app rules & extensible custom icons:** Includes 59 pre-normalized 512×512 PNG Discord art assets in `assets/art_assets/` plus a local `icons/` folder so you can add any custom app and preview icon without rebuilding.
+- **151 built-in app rules & extensible custom icons:** Includes 59 pre-normalized 512×512 PNG Discord art assets in `assets/art_assets/` plus a local `icons/` folder so you can add any custom app and preview icon without rebuilding.
 
 ---
 

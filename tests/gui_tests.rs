@@ -5,14 +5,15 @@ use std::path::Path;
 use image::{ImageBuffer, Rgba};
 use tempfile::tempdir;
 
-use zenrpc::config::{AppConfig, AppMapping};
+use zenrpc::config::{AppConfig, AppMapping, MAX_INTERVAL_SECS};
 use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
 use zenrpc::gui::icons::{
     EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
-    import_custom_icon_png, monogram_initials, resolve_icon_source,
+    import_custom_icon_png, monogram_initials, resolve_icon_source, validate_png_dimensions,
 };
 use zenrpc::gui::mappings::{
-    MappingFilter, build_mapping_rows, filter_mapping_rows, paginate_slice,
+    MappingFilter, apply_mapping_edit, build_mapping_rows, derive_icon_key_from_process,
+    filter_mapping_rows, paginate_slice,
 };
 use zenrpc::gui::save_config_safely;
 use zenrpc::gui::settings::SettingsForm;
@@ -161,7 +162,31 @@ fn import_custom_icon_rejects_non_png_magic_and_corrupt_payload() {
     fs::write(&corrupt_png, &bad_bytes).expect("write corrupt png");
     let err = import_custom_icon_png(&corrupt_png, &icons_dir, "corrupt_app")
         .expect_err("corrupt PNG payload must be rejected");
-    assert!(err.contains("decoded"), "unexpected error: {err}");
+    assert!(
+        err.contains("PNG header") || err.contains("decoded"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn validate_png_dimensions_rejects_oversized_ihdr_without_decoding_pixels() {
+    // Minimal 33-byte PNG signature + IHDR chunk claiming 11,000 x 11,000 pixels (zero IDAT payload).
+    let mut header = Vec::with_capacity(33);
+    header.extend_from_slice(&PNG_MAGIC);
+    header.extend_from_slice(&13u32.to_be_bytes()); // IHDR length
+    header.extend_from_slice(b"IHDR");
+    header.extend_from_slice(&11_000u32.to_be_bytes()); // width
+    header.extend_from_slice(&11_000u32.to_be_bytes()); // height
+    header.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    header.extend_from_slice(&0xce2f_9a8au32.to_be_bytes()); // valid CRC32 for the IHDR above
+    // Minimal 0-byte IDAT chunk header so the PNG header parser stops before any pixel decode.
+    header.extend_from_slice(&0u32.to_be_bytes());
+    header.extend_from_slice(b"IDAT");
+    header.extend_from_slice(&0x35af_061eu32.to_be_bytes()); // CRC32("IDAT")
+
+    let err = validate_png_dimensions(&header)
+        .expect_err("PNG header claiming 11000x11000 must be rejected before pixel allocation");
+    assert!(err.contains("4096"), "unexpected error: {err}");
 }
 
 #[test]
@@ -273,6 +298,80 @@ fn settings_validation_enforces_minimums_and_preserves_large_intervals() {
         form.parse_and_validate(&base).is_err(),
         "reconnect_delay < 5s must fail validation"
     );
+
+    form.update_interval_text = (MAX_INTERVAL_SECS + 1).to_string();
+    form.reconnect_delay_text = "10".to_string();
+    assert!(
+        form.parse_and_validate(&base).is_err(),
+        "update_interval above MAX_INTERVAL_SECS must fail validation"
+    );
+
+    form.update_interval_text = "15".to_string();
+    form.reconnect_delay_text = (MAX_INTERVAL_SECS + 1).to_string();
+    assert!(
+        form.parse_and_validate(&base).is_err(),
+        "reconnect_delay above MAX_INTERVAL_SECS must fail validation"
+    );
+}
+
+#[test]
+fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies() {
+    assert_eq!(
+        derive_icon_key_from_process("MyTool.Exe").as_deref(),
+        Some("mytool")
+    );
+    assert_eq!(
+        derive_icon_key_from_process("Visual Studio.EXE").as_deref(),
+        Some("visual_studio")
+    );
+
+    let catalog = MappingCatalog::new(&BTreeMap::new());
+    let base = AppConfig::default();
+
+    // Saving an unchanged built-in default ("Code.exe") must not insert a redundant custom_mappings entry.
+    let (unchanged_cfg, saved_key, reverted) = apply_mapping_edit(
+        None,
+        "Code.exe",
+        "Visual Studio Code",
+        "vscode",
+        "Editing code",
+        &base,
+        &catalog,
+    )
+    .expect("unchanged built-in default should validate cleanly");
+    assert_eq!(saved_key, "Code.exe");
+    assert!(reverted);
+    assert!(
+        unchanged_cfg.custom_mappings.is_empty(),
+        "must not write an identical built-in default into custom_mappings"
+    );
+
+    // Saving a real override inserts into custom_mappings; renaming removes the old key case-insensitively.
+    let (custom_cfg, _, reverted_custom) = apply_mapping_edit(
+        None,
+        "Code.exe",
+        "VS Code Insiders",
+        "vscode",
+        "Shipping Rust",
+        &base,
+        &catalog,
+    )
+    .expect("custom override should succeed");
+    assert!(!reverted_custom);
+    assert!(custom_cfg.custom_mappings.contains_key("Code.exe"));
+
+    let (renamed_cfg, _, _) = apply_mapping_edit(
+        Some("code.exe"),
+        "CodeInsiders.exe",
+        "VS Code Insiders",
+        "vscode",
+        "Shipping Rust",
+        &custom_cfg,
+        &catalog,
+    )
+    .expect("renaming custom override should succeed");
+    assert!(!renamed_cfg.custom_mappings.contains_key("Code.exe"));
+    assert!(renamed_cfg.custom_mappings.contains_key("CodeInsiders.exe"));
 }
 
 #[test]

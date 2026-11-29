@@ -199,17 +199,8 @@ pub fn apply_theme(ctx: &Context) {
     ctx.set_style_of(Theme::Dark, style);
 }
 
-/// Returns the standard Level 1 flat card frame (`#1E1F22`, 1px `#2D3036` hairline, 8px radius).
+/// Returns the standard Level 1 flat card/modal frame (`#1E1F22`, 1px `#2D3036` hairline, 8px radius).
 pub fn card_frame() -> Frame {
-    Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
-        .corner_radius(CornerRadius::same(CARD_RADIUS))
-        .inner_margin(Margin::same(SPACE_XL as i8))
-}
-
-/// Returns a flat modal dialog frame (`#1E1F22`, 1px `#2D3036` hairline, 8px radius).
-pub fn modal_frame() -> Frame {
     Frame::new()
         .fill(BG_SURFACE)
         .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
@@ -234,18 +225,17 @@ pub fn status_dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
-/// Primary Blurple action button (reserve for at most one primary action per view).
-pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
+fn accent_button(ui: &mut Ui, label: &str, fill: Color32, hover: Color32) -> Response {
     ui.scope(|ui| {
         let visuals = ui.visuals_mut();
-        visuals.widgets.inactive.weak_bg_fill = ACCENT_BLURPLE;
-        visuals.widgets.inactive.bg_fill = ACCENT_BLURPLE;
+        visuals.widgets.inactive.weak_bg_fill = fill;
+        visuals.widgets.inactive.bg_fill = fill;
         visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        visuals.widgets.hovered.weak_bg_fill = ACCENT_BLURPLE_HOVER;
-        visuals.widgets.hovered.bg_fill = ACCENT_BLURPLE_HOVER;
+        visuals.widgets.hovered.weak_bg_fill = hover;
+        visuals.widgets.hovered.bg_fill = hover;
         visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        visuals.widgets.active.weak_bg_fill = ACCENT_BLURPLE_HOVER;
-        visuals.widgets.active.bg_fill = ACCENT_BLURPLE_HOVER;
+        visuals.widgets.active.weak_bg_fill = hover;
+        visuals.widgets.active.bg_fill = hover;
         visuals.widgets.active.bg_stroke = Stroke::NONE;
 
         ui.add(
@@ -259,6 +249,11 @@ pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
         )
     })
     .inner
+}
+
+/// Primary Blurple action button (reserve for at most one primary action per view).
+pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
+    accent_button(ui, label, ACCENT_BLURPLE, ACCENT_BLURPLE_HOVER)
 }
 
 /// Quiet neutral secondary button (`#26282D`, hover `#32353C`, 1px hairline border).
@@ -278,29 +273,7 @@ pub fn secondary_button(ui: &mut Ui, label: &str) -> Response {
 
 /// Coral Red button reserved for Locked (`Unlock`) or destructive actions.
 pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
-    ui.scope(|ui| {
-        let visuals = ui.visuals_mut();
-        visuals.widgets.inactive.weak_bg_fill = STATUS_RED;
-        visuals.widgets.inactive.bg_fill = STATUS_RED;
-        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        visuals.widgets.hovered.weak_bg_fill = STATUS_RED_HOVER;
-        visuals.widgets.hovered.bg_fill = STATUS_RED_HOVER;
-        visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        visuals.widgets.active.weak_bg_fill = STATUS_RED_HOVER;
-        visuals.widgets.active.bg_fill = STATUS_RED_HOVER;
-        visuals.widgets.active.bg_stroke = Stroke::NONE;
-
-        ui.add(
-            Button::new(
-                RichText::new(label)
-                    .font(semibold_font(13.0))
-                    .color(Color32::WHITE),
-            )
-            .min_size(Vec2::new(0.0, CONTROL_HEIGHT))
-            .corner_radius(CornerRadius::same(CONTROL_RADIUS)),
-        )
-    })
-    .inner
+    accent_button(ui, label, STATUS_RED, STATUS_RED_HOVER)
 }
 
 /// Borderless quiet action link for secondary folder shortcuts or table row actions.

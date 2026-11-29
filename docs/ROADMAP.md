@@ -24,7 +24,7 @@ In `v0.2.1`, the *Python vs. Rust Decision Gate* defined standalone multi-machin
 
 ### Milestone R1 — Core Config, Mappings & Engine
 - [x] **#25 (`R1.1`)** — Configuration loader, path resolution (`--config` / portable / `%APPDATA%`), validation, and atomic save
-- [x] **#26 (`R1.2`)** — Embedded 152-rule default catalog and user-override-first case/extension-agnostic matcher
+- [x] **#26 (`R1.2`)** — Embedded 151-rule default catalog and user-override-first case/extension-agnostic matcher
 - [x] **#27 (`R1.3`)** — Actor-based `PresenceEngine` and `discord-rich-presence` IPC client (lock-to-self guard, live `client_id` reconnect, UTF-8 byte truncation)
 
 ### Milestone R2 — Windows Native Detector

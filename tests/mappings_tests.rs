@@ -7,13 +7,13 @@ use zenrpc::config::AppMapping;
 use zenrpc::mappings::{MappingCatalog, ResolvedApp, sanitize_icon_key};
 
 #[test]
-fn embedded_catalog_parses_all_152_rules_and_all_59_pngs_are_512x512_rgba() {
+fn embedded_catalog_parses_all_151_rules_and_all_59_pngs_are_512x512_rgba() {
     let catalog = MappingCatalog::new(&BTreeMap::new());
     let defaults = catalog.builtin_defaults();
     assert_eq!(
         defaults.len(),
-        152,
-        "expected 152 built-in rules parsed from data/default_mappings.json"
+        151,
+        "expected 151 built-in rules parsed from data/default_mappings.json"
     );
 
     let icons: BTreeSet<&str> = defaults

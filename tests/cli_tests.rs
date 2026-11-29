@@ -47,14 +47,20 @@ fn cli_rejects_mutually_exclusive_launch_modes() {
 fn format_autostart_command_quotes_paths_with_spaces_and_strips_verbatim_prefix() {
     let spaced = Path::new(r"C:\Program Files\ZenRPC\zenrpc.exe");
     assert_eq!(
-        format_autostart_command(spaced),
+        format_autostart_command(spaced, None),
         "\"C:\\Program Files\\ZenRPC\\zenrpc.exe\" --minimized"
     );
 
     let verbatim = Path::new(r"\\?\C:\Users\Admin\ZenRPC\zenrpc.exe");
     assert_eq!(
-        format_autostart_command(verbatim),
+        format_autostart_command(verbatim, None),
         "\"C:\\Users\\Admin\\ZenRPC\\zenrpc.exe\" --minimized"
+    );
+
+    let custom_cfg = Path::new(r"\\?\D:\My Configs\work profile.json");
+    assert_eq!(
+        format_autostart_command(spaced, Some(custom_cfg)),
+        "\"C:\\Program Files\\ZenRPC\\zenrpc.exe\" --minimized --config \"D:\\My Configs\\work profile.json\""
     );
 }
 
@@ -91,6 +97,7 @@ fn restore_and_focus_window_ignores_null_hwnd() {
 #[cfg(windows)]
 #[test]
 fn single_instance_guard_enforces_exclusivity_per_config_and_signals_wake() {
+    use std::sync::Arc;
     use std::time::Duration;
     use zenrpc::platform::{SingleInstanceGuard, SingleInstanceStatus};
     use zenrpc::tray::UiCommand;
@@ -100,42 +107,65 @@ fn single_instance_guard_enforces_exclusivity_per_config_and_signals_wake() {
     let cfg_b = tmp.path().join("instance_b.json");
 
     let (wake_tx, wake_rx) = crossbeam_channel::unbounded();
+    let (cb_tx, cb_rx) = crossbeam_channel::unbounded();
 
-    let guard_a = match SingleInstanceGuard::acquire(&cfg_a, Some(wake_tx))
-        .expect("first acquire for cfg_a should succeed")
+    let guard_a = match SingleInstanceGuard::acquire(
+        &cfg_a,
+        Some(wake_tx),
+        Some(Arc::new(move || {
+            let _ = cb_tx.send(());
+        })),
+    )
+    .expect("first acquire for cfg_a should succeed")
     {
         SingleInstanceStatus::Acquired(guard) => guard,
-        SingleInstanceStatus::AlreadyRunning => {
+        SingleInstanceStatus::AlreadyRunning { .. } => {
             panic!("first acquire for fresh temp path must not report AlreadyRunning")
         }
     };
 
-    // Different config path must be allowed to run concurrently.
-    let guard_b = match SingleInstanceGuard::acquire(&cfg_b, None)
+    // Different config path (simulating tray/headless with no GUI wake listener) must run concurrently.
+    let guard_b = match SingleInstanceGuard::acquire(&cfg_b, None, None)
         .expect("acquire for distinct cfg_b should succeed")
     {
         SingleInstanceStatus::Acquired(guard) => guard,
-        SingleInstanceStatus::AlreadyRunning => {
+        SingleInstanceStatus::AlreadyRunning { .. } => {
             panic!("distinct config path must not conflict with cfg_a")
         }
     };
 
-    // Second acquire for cfg_a must report AlreadyRunning and signal wake_rx.
-    let second = SingleInstanceGuard::acquire(&cfg_a, None)
+    // Second acquire for GUI cfg_a must report AlreadyRunning { signaled_gui: true } and wake it.
+    let second_a = SingleInstanceGuard::acquire(&cfg_a, None, None)
         .expect("second acquire should not return an OS error");
-    assert!(matches!(second, SingleInstanceStatus::AlreadyRunning));
+    assert!(matches!(
+        second_a,
+        SingleInstanceStatus::AlreadyRunning { signaled_gui: true }
+    ));
 
     let cmd = wake_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("primary instance should receive ShowWindow wake command");
     assert_eq!(cmd, UiCommand::ShowWindow);
+    cb_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("on_wake callback must fire when secondary instance wakes GUI");
+
+    // Second acquire for tray/headless cfg_b must report AlreadyRunning { signaled_gui: false }.
+    let second_b = SingleInstanceGuard::acquire(&cfg_b, None, None)
+        .expect("second acquire for tray/headless config should not fail");
+    assert!(matches!(
+        second_b,
+        SingleInstanceStatus::AlreadyRunning {
+            signaled_gui: false
+        }
+    ));
 
     drop(guard_b);
     drop(guard_a);
 
     // After dropping guard_a, re-acquiring cfg_a should succeed cleanly.
-    let reacquired =
-        SingleInstanceGuard::acquire(&cfg_a, None).expect("re-acquire after drop should succeed");
+    let reacquired = SingleInstanceGuard::acquire(&cfg_a, None, None)
+        .expect("re-acquire after drop should succeed");
     assert!(matches!(reacquired, SingleInstanceStatus::Acquired(_)));
 }
 

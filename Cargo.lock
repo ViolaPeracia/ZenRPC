@@ -4762,7 +4762,6 @@ dependencies = [
  "eframe",
  "egui",
  "image",
- "muda",
  "open",
  "rfd",
  "serde",

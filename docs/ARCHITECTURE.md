@@ -50,7 +50,7 @@ Safety guarantees:
 
 ### Process Resolution Priority
 1. User `custom_mappings` (case-insensitive, `.exe`-stripped).
-2. Built-in embedded catalog (`data/default_mappings.json`, 152 rules across 59 icon keys).
+2. Built-in embedded catalog (`data/default_mappings.json`, 151 rules across 59 icon keys).
 3. Prefix fallbacks (`gimp-`/`gimp_`, `discordptb`/`discord-ptb`).
 4. Unrecognized fallback: `Using <clean_proc>` with no `large_image`.
 

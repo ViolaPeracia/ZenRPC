@@ -19,7 +19,7 @@ ZenRPC is a standalone native Rust desktop utility that detects the active foreg
 ZenRPC/
 ├── Cargo.toml                  # Single crate, strict Clippy lints, stripped LTO release profile
 ├── rust-toolchain.toml         # Stable Rust + rustfmt + clippy
-├── data/default_mappings.json  # Single source of truth for all 152 built-in process rules
+├── data/default_mappings.json  # Single source of truth for all 151 built-in process rules
 ├── assets/art_assets/          # 59x 512x512 RGBA PNGs for Discord Developer Portal & embedded preview
 ├── assets/fonts/               # Bundled Vietnamese-capable sans-serif font (added in R3.2)
 ├── docs/

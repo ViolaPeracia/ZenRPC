@@ -665,3 +665,117 @@ fn lock_skipped_when_only_zenrpc_itself_has_been_focused() {
         "must never lock onto zenrpc.exe when no non-self app has been tracked"
     );
 }
+
+#[test]
+fn focusing_zenrpc_while_idle_does_not_revive_previous_app() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 4242,
+        process_name: "Code.exe".to_string(),
+        title: "engine.rs".to_string(),
+    }));
+
+    let mut engine = PresenceEngine::new(
+        configured_app("111111111111111111"),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // Track VS Code initially.
+    engine.tick_at(12_000);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+    assert_eq!(rpc_state.lock().expect("lock").activities.len(), 1);
+
+    // Go idle -> clears Discord activity and current_app.
+    *det_slot.lock().expect("lock") = None;
+    engine.tick_at(12_020);
+    assert_eq!(engine.snapshot().current_process, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+
+    // Open ZenRPC dashboard while still idle -> must remain idle and NOT revive Code.exe.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: std::process::id(),
+        process_name: "zenrpc.exe".to_string(),
+        title: "ZenRPC".to_string(),
+    });
+    engine.tick_at(12_600);
+    assert_eq!(
+        engine.snapshot().current_process,
+        None,
+        "focusing ZenRPC while idle must not resurrect a previously cleared app"
+    );
+    assert_eq!(
+        rpc_state.lock().expect("lock").activities.len(),
+        1,
+        "no stale set_activity call should be sent when opening ZenRPC while idle"
+    );
+}
+
+#[test]
+fn reconnect_backoff_clamps_extreme_delay_and_backward_clock_jump() {
+    let (rpc, rpc_state) = MockRpc::new();
+    rpc_state.lock().expect("lock").fail_next_connect = true;
+
+    let (detector, _det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 5150,
+        process_name: "Code.exe".to_string(),
+        title: "clock.rs".to_string(),
+    }));
+
+    let mut cfg = configured_app("111111111111111111");
+    // Extreme delay must be clamped by normalized() and never overflow or spam.
+    cfg.reconnect_delay = u64::MAX;
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(20_000);
+    assert_eq!(engine.snapshot().status, ConnectionStatus::Reconnecting);
+    assert_eq!(rpc_state.lock().expect("lock").connect_calls.len(), 1);
+
+    // Immediate next second must NOT spam reconnect (would fail if overflow wrapped negative).
+    engine.tick_at(20_001);
+    assert_eq!(rpc_state.lock().expect("lock").connect_calls.len(), 1);
+
+    // Backward NTP clock jump test with a fresh engine and 10s reconnect_delay.
+    let (rpc2, rpc_state2) = MockRpc::new();
+    rpc_state2.lock().expect("lock").fail_next_connect = true;
+    let (detector2, _det_slot2) = MockDetector::new(Some(ActiveWindow {
+        pid: 5151,
+        process_name: "Code.exe".to_string(),
+        title: "clock.rs".to_string(),
+    }));
+    let mut normal_cfg = configured_app("111111111111111111");
+    normal_cfg.reconnect_delay = 10;
+    let mut engine2 = PresenceEngine::new(
+        normal_cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector2),
+        Box::new(rpc2),
+        None,
+    );
+
+    // Initial connect fails at t=50_000 -> schedules retry at t=50_010.
+    engine2.tick_at(50_000);
+    assert_eq!(engine2.snapshot().status, ConnectionStatus::Reconnecting);
+    assert_eq!(rpc_state2.lock().expect("lock").connect_calls.len(), 1);
+
+    // Wall clock jumps backward from 50_000 to 40_000 -> next_reconnect_unix must clamp to 40_010.
+    engine2.tick_at(40_000);
+    assert_eq!(rpc_state2.lock().expect("lock").connect_calls.len(), 1);
+
+    // 10s later (t=40_010) -> retries and connects instead of stalling until t=50_010.
+    engine2.tick_at(40_010);
+    assert_eq!(engine2.snapshot().status, ConnectionStatus::Connected);
+    assert_eq!(rpc_state2.lock().expect("lock").connect_calls.len(), 2);
+}

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crossbeam_channel::{Sender, unbounded};
+use crossbeam_channel::{Receiver, Sender};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -299,9 +299,13 @@ impl SystemTrayController {
     }
 }
 
-/// Runs the pure `--tray` event loop (without initializing `eframe`/GPU) until Quit.
-pub fn run_tray_only_loop(engine: EngineHandle, config_path: PathBuf) -> Result<(), String> {
-    let (ui_tx, ui_rx) = unbounded();
+/// Runs the pure `--tray` event loop (without initializing `eframe`/GPU) until Quit or Ctrl+C.
+pub fn run_tray_only_loop(
+    engine: EngineHandle,
+    config_path: PathBuf,
+    ui_tx: Sender<UiCommand>,
+    ui_rx: Receiver<UiCommand>,
+) -> Result<(), String> {
     let mut controller = SystemTrayController::new(false, engine.clone(), ui_tx, config_path)?;
 
     loop {

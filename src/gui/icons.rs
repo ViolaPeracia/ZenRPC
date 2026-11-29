@@ -6,10 +6,9 @@
 //! 3. Clean generated rounded monogram badge (1–2 uppercase initials on muted surface)
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::fs::{self, File};
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{
     Align2, ColorImage, CornerRadius, Image, Sense, Stroke, StrokeKind, TextureHandle,
@@ -17,6 +16,7 @@ use egui::{
 };
 use image::imageops::FilterType;
 
+use crate::config::write_bytes_atomic;
 use crate::gui::theme;
 use crate::mappings::sanitize_icon_key;
 
@@ -24,12 +24,10 @@ use crate::mappings::sanitize_icon_key;
 pub const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// Maximum accepted file size for user-imported PNG icons (4 MiB).
 pub const MAX_CUSTOM_ICON_BYTES: u64 = 4 * 1024 * 1024;
-/// Maximum decoded pixel dimension accepted when importing a custom PNG icon.
-const MAX_CUSTOM_ICON_DIMENSION: u32 = 4096;
+/// Maximum decoded pixel dimension accepted when importing or loading a custom PNG icon.
+pub const MAX_CUSTOM_ICON_DIMENSION: u32 = 4096;
 /// Maximum cached GPU texture side length for preview icons (crisp for 72px & 20px).
 const MAX_TEXTURE_SIDE: u32 = 144;
-
-static IMPORT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 macro_rules! define_embedded_icons {
     ($($key:literal),* $(,)?) => {
@@ -235,58 +233,37 @@ pub fn import_custom_icon_png(
         return Err("Selected file is not a valid PNG image (invalid file header).".to_string());
     }
 
-    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+    validate_png_dimensions(&bytes)?;
+    let _decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
         .map_err(|err| format!("PNG image could not be decoded: {err}"))?;
-    if decoded.width() == 0
-        || decoded.height() == 0
-        || decoded.width() > MAX_CUSTOM_ICON_DIMENSION
-        || decoded.height() > MAX_CUSTOM_ICON_DIMENSION
+
+    let dest_path = safe_user_icon_path(icons_dir, &safe_key)
+        .ok_or_else(|| "Resolved destination icon path is unsafe.".to_string())?;
+
+    write_bytes_atomic(&dest_path, &bytes, ".zenrpc-icon")
+        .map_err(|err| format!("Failed to save icon file: {err}"))?;
+    Ok(dest_path)
+}
+
+/// Reads only the PNG IHDR header (without allocating pixel buffers) and verifies
+/// dimensions lie within `1..=MAX_CUSTOM_ICON_DIMENSION`.
+pub fn validate_png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|err| format!("PNG header could not be read: {err}"))?;
+
+    if width == 0
+        || height == 0
+        || width > MAX_CUSTOM_ICON_DIMENSION
+        || height > MAX_CUSTOM_ICON_DIMENSION
     {
         return Err(format!(
             "PNG dimensions must be between 1x1 and {MAX_CUSTOM_ICON_DIMENSION}x{MAX_CUSTOM_ICON_DIMENSION} pixels."
         ));
     }
 
-    fs::create_dir_all(icons_dir)
-        .map_err(|err| format!("Could not create icons directory: {err}"))?;
-
-    let dest_path = safe_user_icon_path(icons_dir, &safe_key)
-        .ok_or_else(|| "Resolved destination icon path is unsafe.".to_string())?;
-
-    write_file_atomic(icons_dir, &dest_path, &bytes)?;
-    Ok(dest_path)
-}
-
-fn write_file_atomic(parent: &Path, dest: &Path, bytes: &[u8]) -> Result<(), String> {
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let seq = IMPORT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = parent.join(format!(".zenrpc-icon.{pid}.{seq}.tmp"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-        {
-            Ok(mut tmp_file) => {
-                let write_res = tmp_file.write_all(bytes).and_then(|()| tmp_file.sync_all());
-                drop(tmp_file);
-
-                if let Err(err) = write_res {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!("Failed to write icon file: {err}"));
-                }
-                if let Err(err) = fs::rename(&tmp_path, dest) {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!("Failed to finalize icon file: {err}"));
-                }
-                return Ok(());
-            }
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(format!("Failed to allocate temporary icon file: {err}")),
-        }
-    }
-
-    Err("Failed to allocate unique temporary icon file.".to_string())
+    Ok((width, height))
 }
 
 /// Cached `egui` preview icon store supporting user overrides, embedded PNGs, and monograms.
@@ -328,6 +305,10 @@ impl IconStore {
     }
 
     /// Paints a square rounded preview icon using 3-tier resolution.
+    ///
+    /// Checks the in-memory texture cache first so repainting never hits the filesystem on
+    /// every frame; callers invoke [`Self::invalidate`] or [`Self::invalidate_all`] after
+    /// importing icons or reloading config.
     pub fn paint_icon(
         &mut self,
         ui: &mut Ui,
@@ -336,35 +317,27 @@ impl IconStore {
         icon_key: Option<&str>,
         fallback_name: &str,
     ) {
-        let source = resolve_icon_source(&self.icons_dir, icon_key, fallback_name);
-
-        let texture = match source {
-            IconSource::UserFile(ref path) => {
-                let cache_key = icon_key
-                    .and_then(sanitize_icon_key)
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
+        let texture = if let Some(safe_key) = icon_key.and_then(sanitize_icon_key) {
+            let cache_key = safe_key.to_ascii_lowercase();
+            if let Some(cached) = self.textures.get(&cache_key) {
+                cached.clone()
+            } else {
+                let source = resolve_icon_source(&self.icons_dir, Some(&safe_key), fallback_name);
                 let rev = self.revision;
-                let tex = self.textures.entry(cache_key.clone()).or_insert_with(|| {
-                    load_texture_from_file(ui.ctx(), path, &format!("user:{cache_key}:{rev}"))
-                        .or_else(|| {
-                            embedded_icon_bytes(&cache_key).and_then(|bytes| {
-                                load_texture_from_png_bytes(
-                                    ui.ctx(),
-                                    bytes,
-                                    &format!("embedded:{cache_key}:{rev}"),
-                                )
+                let loaded = match source {
+                    IconSource::UserFile(ref path) => {
+                        load_texture_from_file(ui.ctx(), path, &format!("user:{cache_key}:{rev}"))
+                            .or_else(|| {
+                                embedded_icon_bytes(&cache_key).and_then(|bytes| {
+                                    load_texture_from_png_bytes(
+                                        ui.ctx(),
+                                        bytes,
+                                        &format!("embedded:{cache_key}:{rev}"),
+                                    )
+                                })
                             })
-                        })
-                });
-                tex.clone()
-            }
-            IconSource::Embedded(canonical) => {
-                let rev = self.revision;
-                let tex = self
-                    .textures
-                    .entry(canonical.to_string())
-                    .or_insert_with(|| {
+                    }
+                    IconSource::Embedded(canonical) => {
                         embedded_icon_bytes(canonical).and_then(|bytes| {
                             load_texture_from_png_bytes(
                                 ui.ctx(),
@@ -372,10 +345,14 @@ impl IconStore {
                                 &format!("embedded:{canonical}:{rev}"),
                             )
                         })
-                    });
-                tex.clone()
+                    }
+                    IconSource::Monogram(_) => None,
+                };
+                self.textures.insert(cache_key, loaded.clone());
+                loaded
             }
-            IconSource::Monogram(_) => None,
+        } else {
+            None
         };
 
         if let Some(handle) = texture {
@@ -414,6 +391,7 @@ fn load_texture_from_png_bytes(
     bytes: &[u8],
     name: &str,
 ) -> Option<TextureHandle> {
+    validate_png_dimensions(bytes).ok()?;
     let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
     let resized = if decoded.width() > MAX_TEXTURE_SIDE || decoded.height() > MAX_TEXTURE_SIDE {
         decoded.resize(MAX_TEXTURE_SIDE, MAX_TEXTURE_SIDE, FilterType::Triangle)

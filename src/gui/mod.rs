@@ -7,7 +7,7 @@ pub mod settings;
 pub mod theme;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -30,6 +30,23 @@ use crate::tray::{SystemTrayController, UiCommand};
 const VISIBLE_REPAINT_INTERVAL: Duration = Duration::from_millis(500);
 const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const DEBOUNCE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Shared slot holding the active `egui::Context` so background threads (engine updates,
+/// single-instance wake listener) can trigger immediate repaints.
+pub type RepaintSlot = Arc<Mutex<Option<egui::Context>>>;
+
+/// Startup configuration passed from `main.rs` into [`run_gui`].
+pub struct GuiLaunchOptions {
+    pub start_minimized: bool,
+    pub initial_config: AppConfig,
+    pub config_path: PathBuf,
+    pub custom_config_override: Option<PathBuf>,
+    pub startup_config_error: Option<String>,
+    pub engine: EngineHandle,
+    pub ui_tx: Sender<UiCommand>,
+    pub ui_rx: Receiver<UiCommand>,
+    pub repaint_slot: RepaintSlot,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
@@ -60,14 +77,19 @@ pub fn save_config_safely(cfg: &AppConfig, config_path: &Path) -> Result<(), Str
 }
 
 /// Launches the native `eframe`/`egui` desktop dashboard.
-pub fn run_gui(
-    start_minimized: bool,
-    initial_config: AppConfig,
-    config_path: PathBuf,
-    engine: EngineHandle,
-    ui_tx: Sender<UiCommand>,
-    ui_rx: Receiver<UiCommand>,
-) -> Result<(), String> {
+pub fn run_gui(opts: GuiLaunchOptions) -> Result<(), String> {
+    let GuiLaunchOptions {
+        start_minimized,
+        initial_config,
+        config_path,
+        custom_config_override,
+        startup_config_error,
+        engine,
+        ui_tx,
+        ui_rx,
+        repaint_slot,
+    } = opts;
+
     let viewport = ViewportBuilder::default()
         .with_title("ZenRPC")
         .with_inner_size([760.0, 540.0])
@@ -86,6 +108,10 @@ pub fn run_gui(
         Box::new(move |cc| {
             theme::install_fonts(&cc.egui_ctx);
             theme::apply_theme(&cc.egui_ctx);
+
+            if let Ok(mut guard) = repaint_slot.lock() {
+                *guard = Some(cc.egui_ctx.clone());
+            }
 
             let tray =
                 match SystemTrayController::new(true, engine.clone(), ui_tx, config_path.clone()) {
@@ -111,9 +137,12 @@ pub fn run_gui(
                 visible,
                 initial_config,
                 config_path,
+                custom_config_override,
+                startup_config_error,
                 engine,
                 tray,
                 ui_rx,
+                repaint_slot,
             )))
         }),
     )
@@ -124,10 +153,13 @@ struct ZenRpcApp {
     active_tab: ActiveTab,
     config: AppConfig,
     config_path: PathBuf,
+    custom_config_override: Option<PathBuf>,
     catalog: MappingCatalog,
+    catalog_revision: u64,
     engine: EngineHandle,
     tray: Option<SystemTrayController>,
     ui_rx: Receiver<UiCommand>,
+    repaint_slot: RepaintSlot,
     icons: IconStore,
     mappings_state: MappingsState,
     settings_form: SettingsForm,
@@ -136,38 +168,51 @@ struct ZenRpcApp {
     quitting: bool,
     shutdown_sent: bool,
     last_config_version: u64,
+    pending_self_config_updates: u64,
+    pending_manual_reload: bool,
 }
 
 impl ZenRpcApp {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         visible: bool,
         initial_config: AppConfig,
         config_path: PathBuf,
+        custom_config_override: Option<PathBuf>,
+        startup_config_error: Option<String>,
         engine: EngineHandle,
         tray: Option<SystemTrayController>,
         ui_rx: Receiver<UiCommand>,
+        repaint_slot: RepaintSlot,
     ) -> Self {
         let icons_dir = icons_dir_for_config(&config_path);
         let catalog = MappingCatalog::new(&initial_config.custom_mappings);
-        let settings_form = SettingsForm::from_config(&initial_config);
+        let autostart_enabled = crate::platform::is_autostart_enabled();
+        let settings_form =
+            SettingsForm::from_config_with_autostart(&initial_config, autostart_enabled);
         let last_config_version = engine.snapshot().config_version;
 
         Self {
             active_tab: ActiveTab::Activity,
             config: initial_config,
             config_path,
+            custom_config_override,
             catalog,
+            catalog_revision: 0,
             engine,
             tray,
             ui_rx,
+            repaint_slot,
             icons: IconStore::new(icons_dir),
             mappings_state: MappingsState::default(),
             settings_form,
-            dashboard_note: None,
+            dashboard_note: startup_config_error.map(|msg| (msg, true)),
             visible,
             quitting: false,
             shutdown_sent: false,
             last_config_version,
+            pending_self_config_updates: 0,
+            pending_manual_reload: false,
         }
     }
 
@@ -178,27 +223,22 @@ impl ZenRpcApp {
         }
     }
 
-    fn apply_updated_config(&mut self, next_cfg: AppConfig) {
-        self.catalog = MappingCatalog::new(&next_cfg.custom_mappings);
-        self.settings_form = SettingsForm::from_config(&next_cfg);
+    /// Applies an update initiated by the Settings tab without resetting `settings_form`
+    /// (preserving save confirmation / error feedback) or invalidating icon textures.
+    fn apply_settings_config(&mut self, next_cfg: AppConfig) {
         self.config = next_cfg.clone();
+        self.pending_self_config_updates = self.pending_self_config_updates.saturating_add(1);
         let _ = self.engine.send(EngineCommand::ApplyConfig(next_cfg));
     }
 
-    fn reload_local_config(&mut self) {
-        match load_config(&self.config_path) {
-            Ok(fresh) => {
-                self.catalog = MappingCatalog::new(&fresh.custom_mappings);
-                self.settings_form = SettingsForm::from_config(&fresh);
-                self.config = fresh;
-                self.icons.invalidate_all();
-                self.mappings_state.clear_feedback();
-                self.dashboard_note = Some(("Configuration reloaded.".to_string(), false));
-            }
-            Err(err) => {
-                self.dashboard_note = Some((format!("Reload failed: {err}"), true));
-            }
-        }
+    /// Applies an update initiated by the Mappings tab without wiping unsaved Settings edits
+    /// or forcing a full icon texture wipe.
+    fn apply_mappings_config(&mut self, next_cfg: AppConfig) {
+        self.catalog = MappingCatalog::new(&next_cfg.custom_mappings);
+        self.catalog_revision = self.catalog_revision.saturating_add(1);
+        self.config = next_cfg.clone();
+        self.pending_self_config_updates = self.pending_self_config_updates.saturating_add(1);
+        let _ = self.engine.send(EngineCommand::ApplyConfig(next_cfg));
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui, snapshot: &EngineSnapshot) {
@@ -280,6 +320,7 @@ impl eframe::App for ZenRpcApp {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    crate::platform::restore_and_focus_own_window("ZenRPC");
                     ctx.request_repaint();
                 }
                 UiCommand::Quit => {
@@ -314,15 +355,48 @@ impl eframe::App for ZenRpcApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Skip UI layout/rendering completely while hidden in the system tray.
+        if !self.visible {
+            return;
+        }
+
         let snapshot = self.engine.snapshot();
         if snapshot.config_version != self.last_config_version {
+            let delta = snapshot
+                .config_version
+                .saturating_sub(self.last_config_version);
             self.last_config_version = snapshot.config_version;
-            if let Ok(fresh) = load_config(&self.config_path) {
-                self.catalog = MappingCatalog::new(&fresh.custom_mappings);
-                self.settings_form = SettingsForm::from_config(&fresh);
-                self.config = fresh;
-                self.icons.invalidate_all();
+            if self.pending_self_config_updates >= delta {
+                self.pending_self_config_updates -= delta;
+            } else {
+                self.pending_self_config_updates = 0;
+                match load_config(&self.config_path) {
+                    Ok(fresh) => {
+                        self.catalog = MappingCatalog::new(&fresh.custom_mappings);
+                        self.catalog_revision = self.catalog_revision.saturating_add(1);
+                        self.settings_form = SettingsForm::from_config_with_autostart(
+                            &fresh,
+                            crate::platform::is_autostart_enabled(),
+                        );
+                        self.config = fresh;
+                        self.icons.invalidate_all();
+                        self.mappings_state.clear_feedback();
+                        if self.pending_manual_reload {
+                            self.dashboard_note =
+                                Some(("Configuration reloaded.".to_string(), false));
+                            self.pending_manual_reload = false;
+                        }
+                    }
+                    Err(err) => {
+                        if self.pending_manual_reload {
+                            self.dashboard_note = Some((format!("Reload failed: {err}"), true));
+                            self.pending_manual_reload = false;
+                        }
+                    }
+                }
             }
+        } else if self.pending_manual_reload && snapshot.last_error.is_some() {
+            self.pending_manual_reload = false;
         }
 
         self.render_top_bar(ui, &snapshot);
@@ -353,8 +427,9 @@ impl eframe::App for ZenRpcApp {
                                 let _ = self.engine.send(EngineCommand::ToggleLock);
                             }
                             DashboardAction::ReloadConfig => {
+                                self.pending_manual_reload = true;
+                                self.dashboard_note = None;
                                 let _ = self.engine.send(EngineCommand::ReloadConfig);
-                                self.reload_local_config();
                             }
                             DashboardAction::HideToTray => {
                                 if self.tray.is_some() {
@@ -375,16 +450,20 @@ impl eframe::App for ZenRpcApp {
                         &self.config,
                         &self.config_path,
                         &self.catalog,
+                        self.catalog_revision,
                         &mut self.icons,
                     ) {
-                        self.apply_updated_config(next_cfg);
+                        self.apply_mappings_config(next_cfg);
                     }
                 }
                 ActiveTab::Settings => {
-                    if let Some(next_cfg) =
-                        self.settings_form.show(ui, &self.config, &self.config_path)
-                    {
-                        self.apply_updated_config(next_cfg);
+                    if let Some(next_cfg) = self.settings_form.show(
+                        ui,
+                        &self.config,
+                        &self.config_path,
+                        self.custom_config_override.as_deref(),
+                    ) {
+                        self.apply_settings_config(next_cfg);
                     }
                 }
             });
@@ -395,6 +474,9 @@ impl eframe::App for ZenRpcApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Ok(mut guard) = self.repaint_slot.lock() {
+            *guard = None;
+        }
         self.tray = None;
         self.send_shutdown_once();
     }
@@ -403,7 +485,6 @@ impl eframe::App for ZenRpcApp {
 fn status_indicator(status: ConnectionStatus) -> (Color32, &'static str) {
     match status {
         ConnectionStatus::Connected => (theme::STATUS_EMERALD, "Connected"),
-        ConnectionStatus::Connecting => (theme::STATUS_AMBER, "Connecting"),
         ConnectionStatus::Reconnecting => (theme::STATUS_AMBER, "Reconnecting"),
         ConnectionStatus::Paused => (theme::STATUS_AMBER, "Paused"),
         ConnectionStatus::Unconfigured => (theme::STATUS_AMBER, "Client ID needed"),

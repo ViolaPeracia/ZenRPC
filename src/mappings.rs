@@ -43,7 +43,8 @@ fn has_exe_suffix(s: &str) -> bool {
     bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe")
 }
 
-fn strip_exe_suffix(raw: &str) -> &str {
+/// Strips a trailing ASCII case-insensitive `.exe` suffix and outer whitespace.
+pub fn strip_exe_suffix(raw: &str) -> &str {
     let trimmed = raw.trim();
     if has_exe_suffix(trimmed) {
         trimmed[..trimmed.len() - 4].trim()
@@ -207,6 +208,14 @@ impl MappingCatalog {
     /// Returns the embedded built-in application mapping catalog.
     pub fn builtin_defaults(&self) -> &BTreeMap<String, AppMapping> {
         &self.defaults
+    }
+
+    /// Returns `true` when `(key, mapping)` matches a built-in default entry verbatim.
+    pub fn matches_builtin_default(&self, key: &str, mapping: &AppMapping) -> bool {
+        let lower_key = key.trim().to_ascii_lowercase();
+        self.defaults_lower
+            .get(&lower_key)
+            .is_some_and(|builtin| builtin == mapping)
     }
 }
 

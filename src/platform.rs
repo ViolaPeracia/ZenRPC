@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Parser;
 use crossbeam_channel::Sender;
@@ -84,11 +85,19 @@ pub fn attach_parent_console() {
     }
 }
 
-/// Formats the Windows Run-key command line (`"<exe_path>" --minimized`) with safe quoting.
-pub fn format_autostart_command(exe_path: &Path) -> String {
-    let raw = exe_path.to_string_lossy();
-    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    format!("\"{cleaned}\" --minimized")
+/// Formats the Windows Run-key command line (`"<exe_path>" --minimized [--config "<path>"]`)
+/// with safe quoting.
+pub fn format_autostart_command(exe_path: &Path, custom_config: Option<&Path>) -> String {
+    let raw_exe = exe_path.to_string_lossy();
+    let cleaned_exe = raw_exe.strip_prefix(r"\\?\").unwrap_or(&raw_exe);
+    match custom_config {
+        Some(cfg_path) if !cfg_path.as_os_str().is_empty() => {
+            let raw_cfg = cfg_path.to_string_lossy();
+            let cleaned_cfg = raw_cfg.strip_prefix(r"\\?\").unwrap_or(&raw_cfg);
+            format!("\"{cleaned_exe}\" --minimized --config \"{cleaned_cfg}\"")
+        }
+        _ => format!("\"{cleaned_exe}\" --minimized"),
+    }
 }
 
 /// Deterministic FNV-1a 64-bit hash used to scope single-instance Win32 object names.
@@ -142,8 +151,15 @@ pub fn wake_event_name_for_config(config_path: &Path) -> String {
 /// Result of attempting to acquire the single-instance lock for a config path.
 pub enum SingleInstanceStatus {
     Acquired(SingleInstanceGuard),
-    AlreadyRunning,
+    /// Another instance is already running for this config path.
+    /// `signaled_gui` is `true` when the primary instance accepted a dashboard wake signal.
+    AlreadyRunning {
+        signaled_gui: bool,
+    },
 }
+
+/// Optional callback invoked when another instance signals the wake event.
+pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// RAII guard holding the per-config single-instance mutex and optional wake-up listener.
 pub struct SingleInstanceGuard {
@@ -154,24 +170,29 @@ pub struct SingleInstanceGuard {
 impl SingleInstanceGuard {
     /// Attempts to acquire the single-instance mutex scoped to `config_path`.
     ///
-    /// If another ZenRPC instance is already running for the same config path, signals
-    /// its wake event so it raises its dashboard window and returns
+    /// If another ZenRPC instance is already running for the same config path, attempts
+    /// to signal its wake event (when running in GUI mode) and returns
     /// [`SingleInstanceStatus::AlreadyRunning`].
     pub fn acquire(
         config_path: &Path,
         wake_tx: Option<Sender<UiCommand>>,
+        on_wake: Option<WakeCallback>,
     ) -> Result<SingleInstanceStatus, String> {
         #[cfg(windows)]
         {
-            win32::WinSingleInstance::acquire(config_path, wake_tx).map(|opt| match opt {
-                Some(_inner) => SingleInstanceStatus::Acquired(Self { _inner }),
-                None => SingleInstanceStatus::AlreadyRunning,
-            })
+            match win32::WinSingleInstance::acquire(config_path, wake_tx, on_wake)? {
+                win32::AcquireResult::Acquired(_inner) => {
+                    Ok(SingleInstanceStatus::Acquired(Self { _inner }))
+                }
+                win32::AcquireResult::AlreadyRunning { signaled_gui } => {
+                    Ok(SingleInstanceStatus::AlreadyRunning { signaled_gui })
+                }
+            }
         }
 
         #[cfg(not(windows))]
         {
-            let _ = (config_path, wake_tx);
+            let _ = (config_path, wake_tx, on_wake);
             Ok(SingleInstanceStatus::Acquired(Self {}))
         }
     }
@@ -186,15 +207,21 @@ pub fn open_path_externally(path: &Path) -> Result<(), String> {
 }
 
 /// Enables or disables launch-on-login autostart (`--minimized`) for the current user.
-pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
+///
+/// When `custom_config` is `Some`, preserves `--config "<path>"` in the HKCU Run value.
+pub fn set_autostart(
+    enabled: bool,
+    exe_path: &Path,
+    custom_config: Option<&Path>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        win32::set_autostart(enabled, exe_path)
+        win32::set_autostart(enabled, exe_path, custom_config)
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (enabled, exe_path);
+        let _ = (enabled, exe_path, custom_config);
         Err("Autostart is only implemented on Windows in v1.0.0-rust".to_string())
     }
 }
@@ -220,6 +247,17 @@ pub fn restore_and_focus_window(hwnd: isize) {
     #[cfg(not(windows))]
     {
         let _ = hwnd;
+    }
+}
+
+/// Finds this process's top-level window matching `title` and brings it to the foreground.
+pub fn restore_and_focus_own_window(title: &str) {
+    #[cfg(windows)]
+    win32::restore_and_focus_own_window(title);
+
+    #[cfg(not(windows))]
+    {
+        let _ = title;
     }
 }
 
@@ -252,12 +290,14 @@ mod win32 {
         INFINITE, OpenEventW, SetEvent, WaitForMultipleObjects,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        BringWindowToTop, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        IsWindow, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
     use windows::core::PCWSTR;
 
-    use super::{format_autostart_command, mutex_name_for_config, wake_event_name_for_config};
+    use super::{
+        WakeCallback, format_autostart_command, mutex_name_for_config, wake_event_name_for_config,
+    };
     use crate::tray::UiCommand;
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -328,6 +368,11 @@ mod win32 {
         }
     }
 
+    pub(super) enum AcquireResult {
+        Acquired(WinSingleInstance),
+        AlreadyRunning { signaled_gui: bool },
+    }
+
     pub(super) struct WinSingleInstance {
         listener: Option<JoinHandle<()>>,
         stop_event: Option<OwnedHandle>,
@@ -339,7 +384,8 @@ mod win32 {
         pub(super) fn acquire(
             config_path: &Path,
             wake_tx: Option<Sender<UiCommand>>,
-        ) -> Result<Option<Self>, String> {
+            on_wake: Option<WakeCallback>,
+        ) -> Result<AcquireResult, String> {
             let mutex_wide = to_wide_null(&mutex_name_for_config(config_path));
             let wake_wide = to_wide_null(&wake_event_name_for_config(config_path));
 
@@ -352,8 +398,8 @@ mod win32 {
             let mutex = OwnedHandle(raw_mutex);
 
             if last_err == ERROR_ALREADY_EXISTS {
-                signal_existing_instance(&wake_wide);
-                return Ok(None);
+                let signaled_gui = signal_existing_instance(&wake_wide);
+                return Ok(AcquireResult::AlreadyRunning { signaled_gui });
             }
 
             let mut wake_event: Option<OwnedHandle> = None;
@@ -397,6 +443,9 @@ mod win32 {
                                     if tx.send(UiCommand::ShowWindow).is_err() {
                                         break;
                                     }
+                                    if let Some(cb) = &on_wake {
+                                        cb();
+                                    }
                                 } else {
                                     break;
                                 }
@@ -412,7 +461,7 @@ mod win32 {
                 }
             }
 
-            Ok(Some(Self {
+            Ok(AcquireResult::Acquired(Self {
                 listener,
                 stop_event,
                 _wake_event: wake_event,
@@ -434,7 +483,7 @@ mod win32 {
         }
     }
 
-    fn signal_existing_instance(wake_wide: &[u16]) {
+    fn signal_existing_instance(wake_wide: &[u16]) -> bool {
         // SAFETY: `wake_wide` is a NUL-terminated UTF-16 string; if the primary instance
         // created the named event, we signal it and close the handle via `OwnedHandle`.
         if let Ok(raw) =
@@ -444,6 +493,28 @@ mod win32 {
             let ev = OwnedHandle(raw);
             // SAFETY: `ev` is a valid event handle opened with `EVENT_MODIFY_STATE`.
             let _ = unsafe { SetEvent(ev.raw()) };
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn restore_and_focus_own_window(title: &str) {
+        if title.is_empty() || title.contains('\0') {
+            return;
+        }
+        let title_wide = to_wide_null(title);
+        // SAFETY: `title_wide` is a NUL-terminated UTF-16 string valid for the call.
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_wide.as_ptr())) }) else {
+            return;
+        };
+        if hwnd.is_invalid() {
+            return;
+        }
+        let mut owner_pid = 0u32;
+        // SAFETY: `hwnd` is non-null and `&mut owner_pid` is valid writable memory.
+        let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner_pid)) };
+        if owner_pid == std::process::id() {
+            restore_and_focus_window(hwnd.0 as isize);
         }
     }
 
@@ -484,7 +555,11 @@ mod win32 {
         let _ = unsafe { SetForegroundWindow(target) };
     }
 
-    pub(super) fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    pub(super) fn set_autostart(
+        enabled: bool,
+        exe_path: &Path,
+        custom_config: Option<&Path>,
+    ) -> Result<(), String> {
         let subkey_wide = to_wide_null(RUN_SUBKEY);
         let value_wide = to_wide_null(RUN_VALUE_NAME);
 
@@ -492,9 +567,14 @@ mod win32 {
             if exe_path.as_os_str().is_empty() {
                 return Err("Executable path cannot be empty".to_string());
             }
-            let cmd = format_autostart_command(exe_path);
+            if exe_path.to_string_lossy().contains('"')
+                || custom_config.is_some_and(|p| p.to_string_lossy().contains('"'))
+            {
+                return Err("Autostart paths cannot contain quote characters".to_string());
+            }
+            let cmd = format_autostart_command(exe_path, custom_config);
             if cmd.contains('\0') {
-                return Err("Executable path contains invalid NUL character".to_string());
+                return Err("Autostart command contains invalid NUL character".to_string());
             }
 
             let mut hkey = HKEY::default();

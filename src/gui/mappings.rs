@@ -12,7 +12,7 @@ use egui::{
 use crate::config::{AppConfig, AppMapping};
 use crate::gui::icons::{IconStore, import_custom_icon_png};
 use crate::gui::{save_config_safely, theme};
-use crate::mappings::{MappingCatalog, sanitize_icon_key};
+use crate::mappings::{MappingCatalog, sanitize_icon_key, strip_exe_suffix};
 
 /// Debounce window for live search queries in milliseconds.
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -121,6 +121,8 @@ pub struct MappingsState {
     filter: MappingFilter,
     page: usize,
     page_size: usize,
+    cached_rows: Vec<MappingRow>,
+    cached_key: Option<(u64, String, MappingFilter)>,
     modal: Option<MappingModalState>,
     feedback: Option<(String, bool)>,
 }
@@ -134,6 +136,8 @@ impl Default for MappingsState {
             filter: MappingFilter::All,
             page: 0,
             page_size: DEFAULT_PAGE_SIZE,
+            cached_rows: Vec::new(),
+            cached_key: None,
             modal: None,
             feedback: None,
         }
@@ -194,6 +198,7 @@ impl MappingsState {
         config: &AppConfig,
         config_path: &Path,
         catalog: &MappingCatalog,
+        catalog_revision: u64,
         icons: &mut IconStore,
     ) -> Option<AppConfig> {
         let mut updated_config = None;
@@ -269,10 +274,19 @@ impl MappingsState {
 
         ui.add_space(theme::SPACE_MD);
 
-        let all_rows = build_mapping_rows(catalog);
-        let filtered = filter_mapping_rows(&all_rows, &self.applied_query, self.filter);
+        let cache_valid = self.cached_key.as_ref().is_some_and(|(rev, q, f)| {
+            *rev == catalog_revision && *q == self.applied_query && *f == self.filter
+        });
+        if !cache_valid {
+            let all_rows = build_mapping_rows(catalog);
+            self.cached_rows = filter_mapping_rows(&all_rows, &self.applied_query, self.filter);
+            self.cached_key = Some((catalog_revision, self.applied_query.clone(), self.filter));
+        }
+
+        let total_filtered = self.cached_rows.len();
         let (page_rows, clamped_page, total_pages) =
-            paginate_slice(&filtered, self.page, self.page_size);
+            paginate_slice(&self.cached_rows, self.page, self.page_size);
+        let page_row_count = page_rows.len();
         self.page = clamped_page;
 
         let mut row_to_edit: Option<MappingRow> = None;
@@ -459,12 +473,12 @@ impl MappingsState {
 
         // Compact pagination footer.
         ui.horizontal(|ui| {
-            let summary = if filtered.is_empty() {
+            let summary = if total_filtered == 0 {
                 "Showing 0 of 0".to_string()
             } else {
                 let first = self.page * self.page_size + 1;
-                let last = first + page_rows.len() - 1;
-                format!("Showing {first}–{last} of {}", filtered.len())
+                let last = first + page_row_count - 1;
+                format!("Showing {first}–{last} of {total_filtered}")
             };
             ui.label(
                 RichText::new(summary)
@@ -526,7 +540,7 @@ impl MappingsState {
         }
 
         // Focused Add/Edit Mapping modal dialog (Esc closes).
-        if let Some(saved_cfg) = self.show_modal(ui.ctx(), config, config_path, icons) {
+        if let Some(saved_cfg) = self.show_modal(ui.ctx(), config, config_path, catalog, icons) {
             updated_config = Some(saved_cfg);
         }
 
@@ -538,6 +552,7 @@ impl MappingsState {
         ctx: &egui::Context,
         config: &AppConfig,
         config_path: &Path,
+        catalog: &MappingCatalog,
         icons: &mut IconStore,
     ) -> Option<AppConfig> {
         let mut close_modal = false;
@@ -552,7 +567,7 @@ impl MappingsState {
         }
 
         let modal_resp = Modal::new(Id::unique("zenrpc_mapping_modal"))
-            .frame(theme::modal_frame())
+            .frame(theme::card_frame())
             .show(ctx, |ui| {
                 ui.set_width(440.0);
 
@@ -687,14 +702,24 @@ impl MappingsState {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
 
                         if theme::primary_button(ui, "Save mapping").clicked() {
-                            match validate_and_build_updated_config(form, config) {
-                                Ok((next_cfg, saved_key)) => {
+                            match apply_mapping_edit(
+                                form.original_key.as_deref(),
+                                &form.process_key,
+                                &form.display_name,
+                                &form.icon_key,
+                                &form.detail,
+                                config,
+                                catalog,
+                            ) {
+                                Ok((next_cfg, saved_key, reverted_to_default)) => {
                                     match save_config_safely(&next_cfg, config_path) {
                                         Ok(()) => {
-                                            self.feedback = Some((
-                                                format!("Saved mapping for '{saved_key}'."),
-                                                false,
-                                            ));
+                                            let msg = if reverted_to_default {
+                                                format!("Using built-in default for '{saved_key}'.")
+                                            } else {
+                                                format!("Saved mapping for '{saved_key}'.")
+                                            };
+                                            self.feedback = Some((msg, false));
                                             updated_config = Some(next_cfg);
                                             close_modal = true;
                                         }
@@ -784,12 +809,10 @@ fn handle_png_import(form: &mut MappingModalState, icons: &mut IconStore) {
     }
 }
 
-fn derive_icon_key_from_process(process_key: &str) -> Option<String> {
+/// Derives a sanitized icon key from an executable/process name (stripping `.exe` case-insensitively).
+pub fn derive_icon_key_from_process(process_key: &str) -> Option<String> {
     let trimmed = process_key.trim();
-    let stripped = trimmed
-        .strip_suffix(".exe")
-        .or_else(|| trimmed.strip_suffix(".EXE"))
-        .unwrap_or(trimmed);
+    let stripped = strip_exe_suffix(trimmed);
     let cleaned: String = stripped
         .chars()
         .map(|c| {
@@ -803,16 +826,26 @@ fn derive_icon_key_from_process(process_key: &str) -> Option<String> {
     sanitize_icon_key(cleaned.trim_matches('_'))
 }
 
-fn validate_and_build_updated_config(
-    form: &MappingModalState,
+/// Validates mapping modal fields and builds the updated `AppConfig`.
+///
+/// Returns `(next_config, saved_process_key, reverted_to_builtin_default)`.
+/// If the resulting mapping is identical to a built-in default rule, no redundant copy is written
+/// into `custom_mappings`.
+pub fn apply_mapping_edit(
+    original_key: Option<&str>,
+    process_key: &str,
+    display_name: &str,
+    icon_key: &str,
+    detail: &str,
     config: &AppConfig,
-) -> Result<(AppConfig, String), String> {
-    let proc_key = form.process_key.trim();
+    catalog: &MappingCatalog,
+) -> Result<(AppConfig, String, bool), String> {
+    let proc_key = process_key.trim();
     if proc_key.is_empty() {
         return Err("Process name is required.".to_string());
     }
 
-    let raw_icon = form.icon_key.trim();
+    let raw_icon = icon_key.trim();
     let icon = if raw_icon.is_empty() {
         String::new()
     } else {
@@ -822,13 +855,13 @@ fn validate_and_build_updated_config(
     };
 
     let mapping = AppMapping {
-        name: form.display_name.trim().to_string(),
+        name: display_name.trim().to_string(),
         icon,
-        detail: form.detail.trim().to_string(),
+        detail: detail.trim().to_string(),
     };
 
     let mut next_cfg = config.clone();
-    if let Some(orig) = &form.original_key {
+    if let Some(orig) = original_key {
         let orig_lower = orig.trim().to_ascii_lowercase();
         next_cfg
             .custom_mappings
@@ -839,9 +872,13 @@ fn validate_and_build_updated_config(
     next_cfg
         .custom_mappings
         .retain(|k, _| k.trim().to_ascii_lowercase() != new_lower);
-    next_cfg
-        .custom_mappings
-        .insert(proc_key.to_string(), mapping);
 
-    Ok((next_cfg, proc_key.to_string()))
+    let reverted_to_default = catalog.matches_builtin_default(proc_key, &mapping);
+    if !reverted_to_default {
+        next_cfg
+            .custom_mappings
+            .insert(proc_key.to_string(), mapping);
+    }
+
+    Ok((next_cfg, proc_key.to_string(), reverted_to_default))
 }

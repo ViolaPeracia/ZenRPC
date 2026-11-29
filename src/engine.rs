@@ -18,7 +18,6 @@ pub enum ConnectionStatus {
     #[default]
     Disconnected,
     Unconfigured,
-    Connecting,
     Connected,
     Reconnecting,
     Paused,
@@ -291,7 +290,7 @@ impl PresenceEngine {
             && !self.rpc.is_connected()
             && let Some(next_retry) = self.next_reconnect_unix
         {
-            let remaining = (next_retry - now_unix).max(1) as u64;
+            let remaining = next_retry.saturating_sub(now_unix).max(1) as u64;
             return base.min(Duration::from_secs(remaining));
         }
         base
@@ -356,10 +355,9 @@ impl PresenceEngine {
         let self_pid = std::process::id();
         match self.detector.active_window() {
             Some(win) if win.pid == self_pid => {
-                // Keep showing the currently tracked non-ZenRPC app while ZenRPC is focused.
-                self.current_app
-                    .clone()
-                    .or_else(|| self.last_non_self.clone())
+                // Keep showing the currently tracked non-ZenRPC app while ZenRPC is focused,
+                // without reviving a previously cleared idle app.
+                self.current_app.clone()
             }
             Some(win) => {
                 let start_unix = self
@@ -422,7 +420,17 @@ impl PresenceEngine {
 
         self.logged_unconfigured = false;
 
+        let reconnect_delay_i64 = i64::try_from(self.config.reconnect_delay).unwrap_or(i64::MAX);
+
         if !self.rpc.is_connected() {
+            let max_allowed_retry = now_unix.saturating_add(reconnect_delay_i64);
+            if let Some(next_retry) = self.next_reconnect_unix
+                && next_retry > max_allowed_retry
+            {
+                // Clamp backward wall-clock jumps (e.g. NTP sync) so reconnects never stall.
+                self.next_reconnect_unix = Some(max_allowed_retry);
+            }
+
             let ready = self.next_reconnect_unix.is_none_or(|t| now_unix >= t);
             if !ready {
                 self.status = ConnectionStatus::Reconnecting;
@@ -447,7 +455,7 @@ impl PresenceEngine {
                     );
                     self.status = ConnectionStatus::Reconnecting;
                     self.last_error = Some(msg);
-                    self.next_reconnect_unix = Some(now_unix + self.config.reconnect_delay as i64);
+                    self.next_reconnect_unix = Some(now_unix.saturating_add(reconnect_delay_i64));
                     return;
                 }
             }
@@ -470,7 +478,7 @@ impl PresenceEngine {
                         self.last_error = Some(msg);
                         self.last_sent_payload = None;
                         self.next_reconnect_unix =
-                            Some(now_unix + self.config.reconnect_delay as i64);
+                            Some(now_unix.saturating_add(reconnect_delay_i64));
                     }
                 }
             }
@@ -487,7 +495,7 @@ impl PresenceEngine {
                     self.status = ConnectionStatus::Reconnecting;
                     self.last_error = Some(msg);
                     self.last_sent_payload = None;
-                    self.next_reconnect_unix = Some(now_unix + self.config.reconnect_delay as i64);
+                    self.next_reconnect_unix = Some(now_unix.saturating_add(reconnect_delay_i64));
                 }
             }
         }

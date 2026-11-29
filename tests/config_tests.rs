@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use zenrpc::config::{
     AppConfig, AppMapping, ConfigError, DEFAULT_RECONNECT_DELAY_SECS, DEFAULT_UPDATE_INTERVAL_SECS,
-    MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
     icons_dir_for_config, load_config, resolve_config_path, save_config_atomic,
 };
 
@@ -133,6 +133,17 @@ fn load_config_clamps_update_interval_and_reconnect_delay() {
     let cfg = load_config(&path).expect("load clamped config");
     assert_eq!(cfg.update_interval, MIN_UPDATE_INTERVAL_SECS);
     assert_eq!(cfg.reconnect_delay, MIN_RECONNECT_DELAY_SECS);
+
+    let huge_path = dir.path().join("huge.json");
+    fs::write(
+        &huge_path,
+        r#"{ "client_id": "12345", "update_interval": 18446744073709551615, "reconnect_delay": 9223372036854775807 }"#,
+    )
+    .expect("write huge intervals");
+
+    let huge_cfg = load_config(&huge_path).expect("load huge interval config");
+    assert_eq!(huge_cfg.update_interval, MAX_INTERVAL_SECS);
+    assert_eq!(huge_cfg.reconnect_delay, MAX_INTERVAL_SECS);
 }
 
 #[test]

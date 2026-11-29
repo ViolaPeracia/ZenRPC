@@ -20,6 +20,8 @@ pub const DEFAULT_UPDATE_INTERVAL_SECS: u64 = 15;
 pub const MIN_RECONNECT_DELAY_SECS: u64 = 5;
 /// Default reconnect backoff delay in seconds.
 pub const DEFAULT_RECONNECT_DELAY_SECS: u64 = 30;
+/// Maximum allowed timing interval (24 hours) to prevent overflow in timestamp arithmetic.
+pub const MAX_INTERVAL_SECS: u64 = 86_400;
 /// Legacy placeholder client ID string that should be treated as unconfigured.
 pub const PLACEHOLDER_CLIENT_ID: &str = "YOUR_CLIENT_ID_HERE";
 
@@ -156,8 +158,12 @@ impl AppConfig {
     /// Clamps timing intervals to safe bounds and trims `client_id`.
     pub fn normalized(mut self) -> Self {
         self.client_id = self.client_id.trim().to_string();
-        self.update_interval = self.update_interval.max(MIN_UPDATE_INTERVAL_SECS);
-        self.reconnect_delay = self.reconnect_delay.max(MIN_RECONNECT_DELAY_SECS);
+        self.update_interval = self
+            .update_interval
+            .clamp(MIN_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS);
+        self.reconnect_delay = self
+            .reconnect_delay
+            .clamp(MIN_RECONNECT_DELAY_SECS, MAX_INTERVAL_SECS);
         self
     }
 
@@ -185,8 +191,6 @@ pub enum ConfigError {
     },
     #[error("failed to serialize config JSON: {0}")]
     Serialize(#[from] serde_json::Error),
-    #[error("unable to determine platform configuration directory")]
-    NoConfigDir,
 }
 
 /// Resolves the active `config.json` path following CLI -> portable -> OS config dir precedence.
@@ -238,56 +242,50 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
     Ok(parsed.normalized())
 }
 
+/// Atomically writes `bytes` to `path` via a sibling temporary file, `sync_all`, and rename.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8], temp_prefix: &str) -> std::io::Result<()> {
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)?;
+
+    let (tmp_path, mut tmp_file) = create_sibling_temp_file(parent, temp_prefix)?;
+
+    let write_result = tmp_file.write_all(bytes).and_then(|()| tmp_file.sync_all());
+    // Close the file handle before renaming (required on Windows).
+    drop(tmp_file);
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
 /// Atomically persists `AppConfig` to disk via sibling temp file and rename.
 pub fn save_config_atomic(cfg: &AppConfig, path: &Path) -> Result<(), ConfigError> {
     let normalized = cfg.clone().normalized();
     let mut json = serde_json::to_string_pretty(&normalized)?;
     json.push('\n');
 
-    let parent = match path.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
-        path: parent.to_path_buf(),
+    write_bytes_atomic(path, json.as_bytes(), ".zenrpc-config").map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
         source,
-    })?;
-
-    let (tmp_path, mut tmp_file) = create_sibling_temp_file(parent)?;
-
-    let write_result = (|| -> std::io::Result<()> {
-        tmp_file.write_all(json.as_bytes())?;
-        tmp_file.sync_all()?;
-        Ok(())
-    })();
-
-    // Close the file handle before renaming (required on Windows).
-    drop(tmp_file);
-
-    if let Err(source) = write_result {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ConfigError::Io {
-            path: tmp_path,
-            source,
-        });
-    }
-
-    if let Err(source) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
-
-    Ok(())
+    })
 }
 
-fn create_sibling_temp_file(parent: &Path) -> Result<(PathBuf, fs::File), ConfigError> {
+fn create_sibling_temp_file(parent: &Path, prefix: &str) -> std::io::Result<(PathBuf, fs::File)> {
     let pid = std::process::id();
     for _ in 0..64 {
         let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".zenrpc-config.{pid}.{seq}.tmp"));
+        let candidate = parent.join(format!("{prefix}.{pid}.{seq}.tmp"));
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -295,20 +293,12 @@ fn create_sibling_temp_file(parent: &Path) -> Result<(PathBuf, fs::File), Config
         {
             Ok(file) => return Ok((candidate, file)),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(ConfigError::Io {
-                    path: candidate,
-                    source,
-                });
-            }
+            Err(err) => return Err(err),
         }
     }
 
-    Err(ConfigError::Io {
-        path: parent.to_path_buf(),
-        source: std::io::Error::new(
-            ErrorKind::AlreadyExists,
-            "failed to allocate unique temporary config file",
-        ),
-    })
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "failed to allocate unique temporary file",
+    ))
 }
