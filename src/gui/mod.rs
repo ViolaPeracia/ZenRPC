@@ -532,6 +532,7 @@ impl eframe::App for ZenRpcApp {
                         &self.config_path,
                         self.custom_config_override.as_deref(),
                         self.startup_config_warning.is_some(),
+                        snapshot.current_process.as_deref(),
                     ) {
                         self.apply_settings_config(next_cfg);
                     }

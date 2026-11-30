@@ -5,7 +5,9 @@ use std::path::Path;
 use image::{ImageBuffer, Rgba};
 use tempfile::tempdir;
 
-use zenrpc::config::{AppConfig, AppMapping, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID};
+use zenrpc::config::{
+    AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+};
 use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
 use zenrpc::gui::icons::{
     EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
@@ -412,6 +414,7 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "Visual Studio Code",
         "vscode",
         "Editing code",
+        false,
         &base,
         &catalog,
     )
@@ -430,6 +433,7 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "VS Code Insiders",
         "vscode",
         "Shipping Rust",
+        false,
         &base,
         &catalog,
     )
@@ -443,12 +447,78 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "VS Code Insiders",
         "vscode",
         "Shipping Rust",
+        false,
         &custom_cfg,
         &catalog,
     )
     .expect("renaming custom override should succeed");
     assert!(!renamed_cfg.custom_mappings.contains_key("Code.exe"));
     assert!(renamed_cfg.custom_mappings.contains_key("CodeInsiders.exe"));
+}
+
+#[test]
+fn mapping_hide_title_toggles_custom_override_and_reverts_cleanly() {
+    let catalog = MappingCatalog::new(&BTreeMap::new());
+    let base = AppConfig::default();
+
+    let (hidden_cfg, _, reverted_hidden) = apply_mapping_edit(
+        None,
+        "Code.exe",
+        "Visual Studio Code",
+        "vscode",
+        "Editing code",
+        true,
+        &base,
+        &catalog,
+    )
+    .expect("hide_title=true on built-in must succeed");
+    assert!(!reverted_hidden);
+    assert!(hidden_cfg.custom_mappings["Code.exe"].hide_title);
+
+    let (reverted_cfg, _, reverted_back) = apply_mapping_edit(
+        Some("Code.exe"),
+        "Code.exe",
+        "Visual Studio Code",
+        "vscode",
+        "Editing code",
+        false,
+        &hidden_cfg,
+        &catalog,
+    )
+    .expect("unchecking hide_title reverts to built-in default");
+    assert!(reverted_back);
+    assert!(reverted_cfg.custom_mappings.is_empty());
+}
+
+#[test]
+fn settings_privacy_validation_and_blacklist_helpers_work_offline() {
+    let base = AppConfig::default();
+    let mut form = SettingsForm::from_config(&base);
+
+    assert!(form.add_excluded_process("1Password.EXE"));
+    assert!(!form.add_excluded_process("1password"));
+    assert!(!form.add_excluded_process("   "));
+    assert_eq!(form.exclude_processes, vec!["1password"]);
+    assert!(form.has_unsaved_changes(&base));
+
+    form.private_status_text = "x".to_string();
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.private_status_text = "x".repeat(129);
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.private_status_text = "đ".repeat(65); // 130 UTF-8 bytes
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.private_status_text = "  ".to_string();
+    let saved = form
+        .parse_and_validate(&base)
+        .expect("blank private status resets to default");
+    assert_eq!(saved.private_status_text, DEFAULT_PRIVATE_STATUS_TEXT);
+    assert_eq!(saved.exclude_processes, vec!["1password"]);
+
+    form.remove_excluded_process(0);
+    assert!(form.exclude_processes.is_empty());
 }
 
 #[test]

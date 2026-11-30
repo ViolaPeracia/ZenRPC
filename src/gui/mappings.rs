@@ -183,6 +183,7 @@ struct MappingModalState {
     display_name: String,
     icon_key: String,
     detail: String,
+    hide_title: bool,
     error: Option<String>,
     import_notice: Option<String>,
 }
@@ -195,6 +196,7 @@ impl MappingModalState {
             display_name: String::new(),
             icon_key: String::new(),
             detail: String::new(),
+            hide_title: false,
             error: None,
             import_notice: None,
         }
@@ -207,6 +209,7 @@ impl MappingModalState {
             display_name: row.mapping.name.clone(),
             icon_key: row.mapping.icon.clone(),
             detail: row.mapping.detail.clone(),
+            hide_title: row.mapping.hide_title,
             error: None,
             import_notice: None,
         }
@@ -478,14 +481,28 @@ impl MappingsState {
                                         } else {
                                             row.mapping.detail.as_str()
                                         };
-                                        ui.add(
-                                            Label::new(
-                                                RichText::new(detail_text)
-                                                    .font(theme::regular_font(12.5))
-                                                    .color(theme::TEXT_SECONDARY),
-                                            )
-                                            .truncate(),
+                                        let mut job = egui::text::LayoutJob::default();
+                                        job.append(
+                                            detail_text,
+                                            0.0,
+                                            egui::TextFormat {
+                                                font_id: theme::regular_font(12.5),
+                                                color: theme::TEXT_SECONDARY,
+                                                ..Default::default()
+                                            },
                                         );
+                                        if row.mapping.hide_title {
+                                            job.append(
+                                                " (Title hidden)",
+                                                0.0,
+                                                egui::TextFormat {
+                                                    font_id: theme::regular_font(11.5),
+                                                    color: theme::TEXT_MUTED,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                        }
+                                        ui.add(Label::new(job).truncate());
                                     });
 
                                     fixed_col(ui, col_source, |ui| {
@@ -807,6 +824,28 @@ impl MappingsState {
                             .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
                             .align(Align2::LEFT_CENTER),
                     );
+                    ui.add_space(theme::SPACE_SM);
+
+                    // Per-app window title suppression
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("Hide window title")
+                                    .font(theme::regular_font(13.0))
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Omit window title even when global title sharing is on.",
+                                )
+                                .font(theme::regular_font(11.5))
+                                .color(theme::TEXT_MUTED),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            theme::toggle_switch(ui, "Hide window title", &mut form.hide_title);
+                        });
+                    });
 
                     if let Some(err) = &form.error {
                         ui.add_space(theme::SPACE_MD);
@@ -837,6 +876,7 @@ impl MappingsState {
                                     &form.display_name,
                                     &form.icon_key,
                                     &form.detail,
+                                    form.hide_title,
                                     config,
                                     catalog,
                                 ) {
@@ -967,12 +1007,14 @@ pub fn derive_icon_key_from_process(process_key: &str) -> Option<String> {
 /// Returns `(next_config, saved_process_key, reverted_to_builtin_default)`.
 /// If the resulting mapping is identical to a built-in default rule, no redundant copy is written
 /// into `custom_mappings`.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_mapping_edit(
     original_key: Option<&str>,
     process_key: &str,
     display_name: &str,
     icon_key: &str,
     detail: &str,
+    hide_title: bool,
     config: &AppConfig,
     catalog: &MappingCatalog,
 ) -> Result<(AppConfig, String, bool), String> {
@@ -994,7 +1036,7 @@ pub fn apply_mapping_edit(
         name: display_name.trim().to_string(),
         icon,
         detail: detail.trim().to_string(),
-        ..AppMapping::default()
+        hide_title,
     };
 
     let mut next_cfg = config.clone();
