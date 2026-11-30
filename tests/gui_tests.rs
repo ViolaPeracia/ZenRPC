@@ -522,6 +522,19 @@ fn settings_privacy_validation_and_blacklist_helpers_work_offline() {
 }
 
 #[test]
+fn settings_form_tracks_log_to_file_dirty_state_and_persists() {
+    let base = AppConfig::default();
+    let mut form = SettingsForm::from_config(&base);
+    assert!(!form.log_to_file);
+    assert!(!form.has_unsaved_changes(&base));
+
+    form.log_to_file = true;
+    assert!(form.has_unsaved_changes(&base));
+    let parsed = form.parse_and_validate(&base).expect("valid settings");
+    assert!(parsed.log_to_file);
+}
+
+#[test]
 fn save_config_safely_refuses_to_overwrite_corrupt_json() {
     let dir = tempdir().expect("tempdir");
     let cfg_path = dir.path().join("config.json");

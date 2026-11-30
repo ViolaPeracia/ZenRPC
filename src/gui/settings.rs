@@ -11,7 +11,7 @@ use egui::{
 use crate::config::{
     AppConfig, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS,
     MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID, icons_dir_for_config,
-    is_valid_discord_client_id, normalize_process_list,
+    is_valid_discord_client_id, logs_dir_for_config, normalize_process_list,
 };
 use crate::gui::dashboard::DISCORD_DEVELOPER_PORTAL_URL;
 use crate::gui::{save_config_safely, theme, verify_config_not_corrupt};
@@ -192,6 +192,7 @@ pub struct SettingsForm {
     pub exclude_input: String,
     pub minimize_to_tray: bool,
     pub start_on_login: bool,
+    pub log_to_file: bool,
     saved_autostart: bool,
     feedback: Option<(String, bool)>,
 }
@@ -216,6 +217,7 @@ impl SettingsForm {
             exclude_input: String::new(),
             minimize_to_tray: cfg.minimize_to_tray,
             start_on_login,
+            log_to_file: cfg.log_to_file,
             saved_autostart: start_on_login,
             feedback: None,
         }
@@ -254,6 +256,7 @@ impl SettingsForm {
                 != normalize_process_list(&current_config.exclude_processes)
             || self.minimize_to_tray != current_config.minimize_to_tray
             || self.start_on_login != self.saved_autostart
+            || self.log_to_file != current_config.log_to_file
     }
 
     /// Validates form fields and builds an updated [`AppConfig`], preserving values > 120s
@@ -324,6 +327,7 @@ impl SettingsForm {
             clear_on_idle: self.clear_on_idle,
             minimize_to_tray: self.minimize_to_tray,
             start_on_login: self.start_on_login,
+            log_to_file: self.log_to_file,
             private_status_text,
             exclude_processes,
             ..base.clone()
@@ -585,6 +589,23 @@ impl SettingsForm {
                     edited = true;
                 }
                 ui.add_space(theme::SPACE_SM);
+                setting_row(
+                    ui,
+                    "Write rotating log file",
+                    Some("Applies on next launch (max 1 MB, 2 backups)."),
+                    |ui| {
+                        if theme::toggle_switch(
+                            ui,
+                            "Write rotating log file",
+                            &mut self.log_to_file,
+                        )
+                        .changed()
+                        {
+                            edited = true;
+                        }
+                    },
+                );
+                ui.add_space(theme::SPACE_SM);
             });
 
         if edited {
@@ -620,6 +641,7 @@ impl SettingsForm {
                             self.reconnect_delay_text = saved.reconnect_delay.to_string();
                             self.private_status_text = saved.private_status_text.clone();
                             self.exclude_processes = saved.exclude_processes.clone();
+                            self.log_to_file = saved.log_to_file;
                             updated_config = Some(saved);
                         }
                     }
@@ -638,35 +660,37 @@ impl SettingsForm {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_LG;
+                ui.spacing_mut().item_spacing.x = theme::SPACE_MD;
 
-                if theme::quiet_link_button(ui, "Open icons folder", theme::TEXT_SECONDARY)
-                    .clicked()
-                {
-                    let icons_dir = icons_dir_for_config(config_path);
-                    if let Err(err) = fs::create_dir_all(&icons_dir) {
-                        self.feedback =
-                            Some((format!("Could not create icons folder: {err}"), true));
-                    } else if let Err(err) = platform::open_path_externally(&icons_dir) {
-                        self.feedback = Some((format!("Could not open icons folder: {err}"), true));
-                    }
-                }
+                let logs_dir = logs_dir_for_config(config_path);
+                open_folder_link(
+                    ui,
+                    "Open logs folder",
+                    "logs folder",
+                    &logs_dir,
+                    &mut self.feedback,
+                );
 
-                if theme::quiet_link_button(ui, "Open config folder", theme::TEXT_SECONDARY)
-                    .clicked()
-                {
-                    let config_dir = config_path
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or_else(|| Path::new("."));
-                    if let Err(err) = fs::create_dir_all(config_dir) {
-                        self.feedback =
-                            Some((format!("Could not create config folder: {err}"), true));
-                    } else if let Err(err) = platform::open_path_externally(config_dir) {
-                        self.feedback =
-                            Some((format!("Could not open config folder: {err}"), true));
-                    }
-                }
+                let icons_dir = icons_dir_for_config(config_path);
+                open_folder_link(
+                    ui,
+                    "Open icons folder",
+                    "icons folder",
+                    &icons_dir,
+                    &mut self.feedback,
+                );
+
+                let config_dir = config_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                open_folder_link(
+                    ui,
+                    "Open config folder",
+                    "config folder",
+                    config_dir,
+                    &mut self.feedback,
+                );
             });
         });
 
@@ -688,6 +712,22 @@ impl SettingsForm {
         }
 
         updated_config
+    }
+}
+
+fn open_folder_link(
+    ui: &mut Ui,
+    label: &str,
+    folder_name: &str,
+    dir: &Path,
+    feedback: &mut Option<(String, bool)>,
+) {
+    if theme::quiet_link_button(ui, label, theme::TEXT_SECONDARY).clicked() {
+        if let Err(err) = fs::create_dir_all(dir) {
+            *feedback = Some((format!("Could not create {folder_name}: {err}"), true));
+        } else if let Err(err) = platform::open_path_externally(dir) {
+            *feedback = Some((format!("Could not open {folder_name}: {err}"), true));
+        }
     }
 }
 
