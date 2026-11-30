@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use zenrpc::config::{AppConfig, PLACEHOLDER_CLIENT_ID};
+use zenrpc::config::{AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, PLACEHOLDER_CLIENT_ID};
 use zenrpc::detector::{ActiveWindow, WindowDetector};
 use zenrpc::engine::{
     ConnectionStatus, EngineCommand, LOCAL_POLL_INTERVAL_SECS, PresenceEngine, spawn_engine,
@@ -90,22 +91,34 @@ impl RpcClient for MockRpc {
 #[derive(Clone, Default)]
 struct MockDetector {
     current: Arc<Mutex<Option<ActiveWindow>>>,
+    calls: Arc<AtomicUsize>,
 }
 
 impl MockDetector {
     fn new(initial: Option<ActiveWindow>) -> (Self, Arc<Mutex<Option<ActiveWindow>>>) {
+        let (det, current, _calls) = Self::new_with_counter(initial);
+        (det, current)
+    }
+
+    fn new_with_counter(
+        initial: Option<ActiveWindow>,
+    ) -> (Self, Arc<Mutex<Option<ActiveWindow>>>, Arc<AtomicUsize>) {
         let current = Arc::new(Mutex::new(initial));
+        let calls = Arc::new(AtomicUsize::new(0));
         (
             Self {
                 current: Arc::clone(&current),
+                calls: Arc::clone(&calls),
             },
             current,
+            calls,
         )
     }
 }
 
 impl WindowDetector for MockDetector {
     fn active_window(&mut self) -> Option<ActiveWindow> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.current.lock().expect("mock detector lock").clone()
     }
 }
@@ -857,4 +870,438 @@ fn friendly_ipc_error_translates_raw_socket_errors() {
         broken.contains("Lost connection to Discord"),
         "unexpected message: {broken}"
     );
+}
+
+#[test]
+fn blacklisted_process_clears_presence_even_with_clear_on_idle_false_and_blocks_lock_fallback() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 1001,
+        process_name: "Code.exe".to_string(),
+        title: "engine.rs".to_string(),
+    }));
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.clear_on_idle = false;
+    cfg.exclude_processes = vec!["1Password.EXE".to_string()];
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(70_000);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+    assert_eq!(rpc_state.lock().expect("lock").activities.len(), 1);
+
+    // Switch to blacklisted process -> clears Discord activity even though clear_on_idle is false.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 1002,
+        process_name: "1Password.exe".to_string(),
+        title: "Vault - Personal".to_string(),
+    });
+    engine.tick_at(70_020);
+    assert_eq!(engine.snapshot().current_process, None);
+    assert_eq!(engine.snapshot().app_name, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+
+    // Focusing ZenRPC itself afterwards must stay cleared (must not revive Code.exe or 1Password).
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: std::process::id(),
+        process_name: "zenrpc.exe".to_string(),
+        title: "ZenRPC".to_string(),
+    });
+    engine.tick_at(70_040);
+    assert_eq!(engine.snapshot().current_process, None);
+    assert_eq!(rpc_state.lock().expect("lock").activities.len(), 1);
+
+    // Trigger ToggleLock while focusing 1Password.exe -> must never lock onto 1Password.exe;
+    // falls back to prior safe last_non_self (Code.exe).
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 1002,
+        process_name: "1Password.exe".to_string(),
+        title: "Vault - Personal".to_string(),
+    });
+    engine.handle_command_at(EngineCommand::ToggleLock, 70_060);
+    assert!(engine.snapshot().locked);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+
+    // Unlock while still on 1Password.exe -> clears again.
+    engine.handle_command_at(EngineCommand::ToggleLock, 70_080);
+    assert!(!engine.snapshot().locked);
+    assert_eq!(engine.snapshot().current_process, None);
+
+    // Switch back to Code.exe -> resumes broadcasting normally.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 1001,
+        process_name: "Code.exe".to_string(),
+        title: "engine.rs".to_string(),
+    });
+    engine.tick_at(70_100);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+    assert_eq!(engine.snapshot().session_start_unix, Some(70_100));
+
+    // Fresh engine starting directly on a blacklisted app: ToggleLock must NOT lock onto it.
+    let (rpc2, _rpc_state2) = MockRpc::new();
+    let (detector2, _det_slot2) = MockDetector::new(Some(ActiveWindow {
+        pid: 2002,
+        process_name: "1Password.exe".to_string(),
+        title: "Vault".to_string(),
+    }));
+    let mut cfg2 = configured_app("111111111111111111");
+    cfg2.exclude_processes = vec!["1password".to_string()];
+    let mut engine2 = PresenceEngine::new(
+        cfg2,
+        PathBuf::from("config.json"),
+        Box::new(detector2),
+        Box::new(rpc2),
+        None,
+    );
+    engine2.tick_at(71_000);
+    engine2.handle_command_at(EngineCommand::ToggleLock, 71_005);
+    assert!(!engine2.snapshot().locked);
+    assert_eq!(engine2.snapshot().current_process, None);
+}
+
+#[test]
+fn apply_config_disengages_locked_and_active_when_newly_blacklisted() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 3001,
+        process_name: "Code.exe".to_string(),
+        title: "secret.rs".to_string(),
+    }));
+
+    let mut engine = PresenceEngine::new(
+        configured_app("111111111111111111"),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(72_000);
+    engine.handle_command_at(EngineCommand::ToggleLock, 72_005);
+    assert!(engine.snapshot().locked);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+
+    // Apply config blacklisting "code" -> must disengage lock, clear current_app, and clear RPC immediately.
+    let mut next_cfg = configured_app("111111111111111111");
+    next_cfg.exclude_processes = vec!["code".to_string()];
+    engine.handle_command_at(EngineCommand::ApplyConfig(next_cfg), 72_010);
+
+    let snap = engine.snapshot();
+    assert!(!snap.locked, "newly blacklisted locked app must unlock");
+    assert_eq!(snap.current_process, None);
+    assert_eq!(snap.app_name, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+
+    // Focusing ZenRPC afterwards and pressing ToggleLock must not revive the cleared last_non_self.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: std::process::id(),
+        process_name: "zenrpc.exe".to_string(),
+        title: "ZenRPC".to_string(),
+    });
+    engine.handle_command_at(EngineCommand::ToggleLock, 72_015);
+    assert!(!engine.snapshot().locked);
+}
+
+#[test]
+fn per_app_hide_title_suppresses_state_and_preview_only_for_that_app() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 4001,
+        process_name: "chrome.exe".to_string(),
+        title: "My Bank Portal - Account Balance".to_string(),
+    }));
+
+    let mut custom = BTreeMap::new();
+    custom.insert(
+        "chrome.exe".to_string(),
+        AppMapping {
+            name: "Google Chrome".to_string(),
+            icon: "chrome".to_string(),
+            detail: "Browsing".to_string(),
+            hide_title: true,
+        },
+    );
+    let mut cfg = configured_app("111111111111111111");
+    cfg.show_window_title = true;
+    cfg.custom_mappings = custom;
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(73_000);
+    let snap = engine.snapshot();
+    assert_eq!(snap.app_name.as_deref(), Some("Google Chrome"));
+    assert_eq!(snap.detail.as_deref(), Some("Browsing"));
+    assert_eq!(snap.icon_key.as_deref(), Some("chrome"));
+    assert_eq!(snap.window_title, None);
+
+    {
+        let s = rpc_state.lock().expect("lock");
+        let payload = s.activities.last().expect("chrome payload");
+        assert_eq!(payload.details, "Browsing");
+        assert_eq!(payload.state, None);
+        assert_eq!(payload.large_image.as_deref(), Some("chrome"));
+        assert_eq!(payload.large_text.as_deref(), Some("Google Chrome"));
+    }
+
+    // Switching to another app without hide_title still shows its window title normally.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 4002,
+        process_name: "Code.exe".to_string(),
+        title: "engine.rs - ZenRPC".to_string(),
+    });
+    engine.tick_at(73_020);
+    assert_eq!(
+        engine.snapshot().window_title.as_deref(),
+        Some("engine.rs - ZenRPC")
+    );
+    assert_eq!(
+        rpc_state
+            .lock()
+            .expect("lock")
+            .activities
+            .last()
+            .and_then(|a| a.state.as_deref()),
+        Some("engine.rs - ZenRPC")
+    );
+}
+
+#[test]
+fn private_mode_masks_presence_and_resets_safely_on_dashboard_vs_tray_exit() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot, det_calls) = MockDetector::new_with_counter(Some(ActiveWindow {
+        pid: 5001,
+        process_name: "Code.exe".to_string(),
+        title: "secret-project".to_string(),
+    }));
+
+    let mut engine = PresenceEngine::new(
+        configured_app("111111111111111111"),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(74_000);
+    assert_eq!(rpc_state.lock().expect("lock").activities.len(), 1);
+    let calls_before_private = det_calls.load(Ordering::SeqCst);
+
+    // Turn Private Mode ON.
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 74_005);
+    let snap = engine.snapshot();
+    assert!(snap.private_mode);
+    assert!(!snap.locked);
+    assert!(snap.connected);
+    assert_eq!(snap.app_name.as_deref(), Some("Private Mode"));
+    assert_eq!(snap.detail.as_deref(), Some(DEFAULT_PRIVATE_STATUS_TEXT));
+    assert_eq!(snap.current_process, None);
+    assert_eq!(snap.window_title, None);
+    assert_eq!(snap.icon_key, None);
+    assert!(!snap.is_custom_mapping);
+    assert_eq!(snap.session_start_unix, Some(74_005));
+
+    {
+        let s = rpc_state.lock().expect("lock");
+        assert!(s.connected);
+        let payload = s.activities.last().expect("private payload");
+        assert_eq!(payload.details, DEFAULT_PRIVATE_STATUS_TEXT);
+        assert_eq!(payload.state, None);
+        assert_eq!(payload.large_image, None);
+        assert_eq!(payload.large_text, None);
+        assert_eq!(payload.start_timestamp, 74_005);
+    }
+
+    // Focusing another app (even a blacklisted one) during Private Mode must NOT poll detector.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 5002,
+        process_name: "1Password.exe".to_string(),
+        title: "Passwords".to_string(),
+    });
+    engine.tick_at(74_025);
+    assert_eq!(
+        det_calls.load(Ordering::SeqCst),
+        calls_before_private,
+        "detector.active_window() must be skipped while Private Mode is active"
+    );
+    assert_eq!(engine.snapshot().app_name.as_deref(), Some("Private Mode"));
+
+    // ToggleLock during Private Mode must be a no-op.
+    engine.handle_command_at(EngineCommand::ToggleLock, 74_030);
+    assert!(!engine.snapshot().locked);
+    assert_eq!(det_calls.load(Ordering::SeqCst), calls_before_private);
+
+    // Exit Private Mode from ZenRPC Dashboard (self_pid): must stay idle and clear activity,
+    // never leaking pre-private Code.exe.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: std::process::id(),
+        process_name: "zenrpc.exe".to_string(),
+        title: "ZenRPC".to_string(),
+    });
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 74_040);
+    let exited_dash = engine.snapshot();
+    assert!(!exited_dash.private_mode);
+    assert_eq!(exited_dash.current_process, None);
+    assert_eq!(exited_dash.app_name, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+
+    // Turn Private Mode ON then OFF from System Tray while VLC is focused -> detects VLC immediately
+    // with a fresh start_timestamp.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 5003,
+        process_name: "vlc.exe".to_string(),
+        title: "Lecture.mp4".to_string(),
+    });
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 74_050);
+    assert!(engine.snapshot().private_mode);
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 74_060);
+    let exited_tray = engine.snapshot();
+    assert!(!exited_tray.private_mode);
+    assert_eq!(exited_tray.current_process.as_deref(), Some("vlc.exe"));
+    assert_eq!(exited_tray.session_start_unix, Some(74_060));
+    assert_eq!(
+        rpc_state
+            .lock()
+            .expect("lock")
+            .activities
+            .last()
+            .map(|a| a.start_timestamp),
+        Some(74_060)
+    );
+}
+
+#[test]
+fn private_mode_preserves_existing_lock_across_enter_and_exit() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 6001,
+        process_name: "Code.exe".to_string(),
+        title: "main.rs".to_string(),
+    }));
+
+    let mut engine = PresenceEngine::new(
+        configured_app("111111111111111111"),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(75_000);
+    engine.handle_command_at(EngineCommand::ToggleLock, 75_005);
+    assert!(engine.snapshot().locked);
+
+    // Enter Private Mode while locked -> Private Mode overrides Discord payload, locked remains true.
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 75_010);
+    let in_private = engine.snapshot();
+    assert!(in_private.private_mode);
+    assert!(in_private.locked);
+    assert_eq!(in_private.app_name.as_deref(), Some("Private Mode"));
+    assert_eq!(
+        rpc_state
+            .lock()
+            .expect("lock")
+            .activities
+            .last()
+            .map(|a| a.details.as_str()),
+        Some(DEFAULT_PRIVATE_STATUS_TEXT)
+    );
+
+    // ToggleLock while in Private Mode must NOT unlock.
+    engine.handle_command_at(EngineCommand::ToggleLock, 75_015);
+    assert!(engine.snapshot().locked);
+
+    // Switch foreground window to Notepad, then exit Private Mode -> resumes locked Code.exe.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 6002,
+        process_name: "notepad.exe".to_string(),
+        title: "scratch.txt".to_string(),
+    });
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 75_020);
+    let resumed = engine.snapshot();
+    assert!(!resumed.private_mode);
+    assert!(resumed.locked);
+    assert_eq!(resumed.current_process.as_deref(), Some("Code.exe"));
+    assert_eq!(resumed.session_start_unix, Some(75_000));
+    assert_eq!(
+        rpc_state
+            .lock()
+            .expect("lock")
+            .activities
+            .last()
+            .and_then(|a| a.large_text.as_deref()),
+        Some("Visual Studio Code")
+    );
+}
+
+#[test]
+fn private_mode_toggled_while_paused_applies_on_resume() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, _det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 7001,
+        process_name: "Code.exe".to_string(),
+        title: "paused.rs".to_string(),
+    }));
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.private_status_text = "In a meeting".to_string();
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // Pause before connecting.
+    engine.handle_command_at(EngineCommand::ToggleRpc, 76_000);
+    assert_eq!(engine.snapshot().status, ConnectionStatus::Paused);
+    assert!(rpc_state.lock().expect("lock").connect_calls.is_empty());
+
+    // Toggle Private Mode ON while paused -> stays Paused and does NOT connect.
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 76_010);
+    let paused_private = engine.snapshot();
+    assert_eq!(paused_private.status, ConnectionStatus::Paused);
+    assert!(!paused_private.rpc_enabled);
+    assert!(paused_private.private_mode);
+    assert!(rpc_state.lock().expect("lock").connect_calls.is_empty());
+
+    // Resume RPC -> connects and broadcasts the configured private status text immediately.
+    engine.handle_command_at(EngineCommand::ToggleRpc, 76_020);
+    let resumed = engine.snapshot();
+    assert_eq!(resumed.status, ConnectionStatus::Connected);
+    assert!(resumed.rpc_enabled);
+    assert!(resumed.private_mode);
+    assert_eq!(resumed.detail.as_deref(), Some("In a meeting"));
+    let s = rpc_state.lock().expect("lock");
+    assert_eq!(s.connect_calls.len(), 1);
+    let payload = s.activities.last().expect("private payload on resume");
+    assert_eq!(payload.details, "In a meeting");
+    assert_eq!(payload.state, None);
+    assert_eq!(payload.large_image, None);
 }
