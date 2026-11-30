@@ -9,9 +9,9 @@ use egui::{
 };
 
 use crate::config::{
-    AppConfig, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS,
-    MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID, icons_dir_for_config,
-    is_valid_discord_client_id, logs_dir_for_config, normalize_process_list,
+    AppConfig, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, MIN_IDLE_TIMEOUT_SECS,
+    MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    icons_dir_for_config, is_valid_discord_client_id, logs_dir_for_config, normalize_process_list,
 };
 use crate::gui::dashboard::DISCORD_DEVELOPER_PORTAL_URL;
 use crate::gui::{save_config_safely, theme, verify_config_not_corrupt};
@@ -187,6 +187,7 @@ pub struct SettingsForm {
     pub reconnect_delay_text: String,
     pub clear_on_idle: bool,
     pub show_window_title: bool,
+    pub idle_timeout_text: String,
     pub private_status_text: String,
     pub exclude_processes: Vec<String>,
     pub exclude_input: String,
@@ -212,6 +213,7 @@ impl SettingsForm {
             reconnect_delay_text: cfg.reconnect_delay.to_string(),
             clear_on_idle: cfg.clear_on_idle,
             show_window_title: cfg.show_window_title,
+            idle_timeout_text: cfg.idle_timeout_secs.to_string(),
             private_status_text: cfg.private_status_text.clone(),
             exclude_processes: normalize_process_list(&cfg.exclude_processes),
             exclude_input: String::new(),
@@ -251,6 +253,7 @@ impl SettingsForm {
             || self.reconnect_delay_text.trim() != current_config.reconnect_delay.to_string()
             || self.clear_on_idle != current_config.clear_on_idle
             || self.show_window_title != current_config.show_window_title
+            || self.idle_timeout_text.trim() != current_config.idle_timeout_secs.to_string()
             || form_private != cfg_private
             || normalize_process_list(&self.exclude_processes)
                 != normalize_process_list(&current_config.exclude_processes)
@@ -302,6 +305,22 @@ impl SettingsForm {
             ));
         }
 
+        let idle_timeout_secs = self
+            .idle_timeout_text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "Idle timeout must be a whole number of seconds.".to_string())?;
+        if idle_timeout_secs > 0 && idle_timeout_secs < MIN_IDLE_TIMEOUT_SECS {
+            return Err(format!(
+                "Idle timeout must be 0 (disabled) or at least {MIN_IDLE_TIMEOUT_SECS} seconds."
+            ));
+        }
+        if idle_timeout_secs > MAX_INTERVAL_SECS {
+            return Err(format!(
+                "Idle timeout must be at most {MAX_INTERVAL_SECS} seconds (24 hours)."
+            ));
+        }
+
         let trimmed_private = self.private_status_text.trim();
         let private_status_text = if trimmed_private.is_empty() {
             DEFAULT_PRIVATE_STATUS_TEXT.to_string()
@@ -328,6 +347,7 @@ impl SettingsForm {
             minimize_to_tray: self.minimize_to_tray,
             start_on_login: self.start_on_login,
             log_to_file: self.log_to_file,
+            idle_timeout_secs,
             private_status_text,
             exclude_processes,
             ..base.clone()
@@ -460,6 +480,25 @@ impl SettingsForm {
                 if toggle_row(ui, "Show active window title", &mut self.show_window_title) {
                     edited = true;
                 }
+                ui.add_space(theme::SPACE_SM);
+                setting_row(
+                    ui,
+                    "Idle timeout (seconds)",
+                    Some("Clear presence after inactivity (0 to disable, min 60s)."),
+                    |ui| {
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.idle_timeout_text)
+                                    .desired_width(112.0)
+                                    .min_size(Vec2::new(112.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    },
+                );
 
                 ui.add_space(theme::SPACE_MD);
                 theme::hairline_divider(ui);
@@ -639,6 +678,7 @@ impl SettingsForm {
                             self.client_id = saved.client_id.clone();
                             self.update_interval_text = saved.update_interval.to_string();
                             self.reconnect_delay_text = saved.reconnect_delay.to_string();
+                            self.idle_timeout_text = saved.idle_timeout_secs.to_string();
                             self.private_status_text = saved.private_status_text.clone();
                             self.exclude_processes = saved.exclude_processes.clone();
                             self.log_to_file = saved.log_to_file;

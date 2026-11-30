@@ -7,6 +7,7 @@ use tempfile::tempdir;
 
 use zenrpc::config::{
     AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    TitleRule,
 };
 use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
 use zenrpc::gui::icons::{
@@ -14,8 +15,8 @@ use zenrpc::gui::icons::{
     import_custom_icon_png, monogram_initials, resolve_icon_source, validate_png_dimensions,
 };
 use zenrpc::gui::mappings::{
-    MappingFilter, apply_mapping_edit, build_mapping_rows, derive_icon_key_from_process,
-    filter_mapping_rows, paginate_slice,
+    MappingFilter, apply_mapping_edit, apply_title_rule_edit, build_mapping_rows,
+    derive_icon_key_from_process, filter_mapping_rows, paginate_slice, remove_title_rule,
 };
 use zenrpc::gui::save_config_safely;
 use zenrpc::gui::settings::{AutostartBackend, SettingsForm, persist_settings_with_autostart};
@@ -532,6 +533,115 @@ fn settings_form_tracks_log_to_file_dirty_state_and_persists() {
     assert!(form.has_unsaved_changes(&base));
     let parsed = form.parse_and_validate(&base).expect("valid settings");
     assert!(parsed.log_to_file);
+}
+
+#[test]
+fn settings_idle_timeout_validation_allows_zero_and_enforces_min_60() {
+    let base = AppConfig::default();
+    let mut form = SettingsForm::from_config(&base);
+    assert_eq!(form.idle_timeout_text, "0");
+
+    form.idle_timeout_text = "0".to_string();
+    assert_eq!(
+        form.parse_and_validate(&base)
+            .expect("0 disables idle timeout")
+            .idle_timeout_secs,
+        0
+    );
+
+    form.idle_timeout_text = "30".to_string();
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.idle_timeout_text = "60".to_string();
+    assert!(form.has_unsaved_changes(&base));
+    assert_eq!(
+        form.parse_and_validate(&base)
+            .expect("60s minimum must pass")
+            .idle_timeout_secs,
+        60
+    );
+
+    form.idle_timeout_text = (MAX_INTERVAL_SECS + 1).to_string();
+    assert!(form.parse_and_validate(&base).is_err());
+}
+
+#[test]
+fn apply_title_rule_edit_validates_required_fields_and_icon_key() {
+    let base = AppConfig::default();
+
+    assert!(
+        apply_title_rule_edit(
+            None, "   ", "youtube", "YouTube", "youtube", "Watching", false, &base
+        )
+        .is_err()
+    );
+    assert!(
+        apply_title_rule_edit(
+            None,
+            "chrome.exe",
+            "   ",
+            "YouTube",
+            "youtube",
+            "Watching",
+            false,
+            &base
+        )
+        .is_err()
+    );
+    assert!(
+        apply_title_rule_edit(
+            None,
+            "chrome.exe",
+            "youtube",
+            "YouTube",
+            "../bad",
+            "Watching",
+            false,
+            &base
+        )
+        .is_err()
+    );
+
+    let added = apply_title_rule_edit(
+        None,
+        "Chrome.exe",
+        "YouTube",
+        "YouTube",
+        "youtube",
+        "Watching video",
+        true,
+        &base,
+    )
+    .expect("valid title rule should succeed");
+    assert_eq!(
+        added.title_rules,
+        vec![TitleRule {
+            process: "chrome".to_string(),
+            title_contains: "YouTube".to_string(),
+            name: "YouTube".to_string(),
+            icon: "youtube".to_string(),
+            detail: "Watching video".to_string(),
+            hide_title: true,
+        }]
+    );
+
+    let updated = apply_title_rule_edit(
+        Some(0),
+        "*",
+        "GitHub",
+        "GitHub",
+        "github",
+        "Reviewing PR",
+        false,
+        &added,
+    )
+    .expect("editing existing title rule should succeed");
+    assert_eq!(updated.title_rules.len(), 1);
+    assert_eq!(updated.title_rules[0].process, "*");
+    assert_eq!(updated.title_rules[0].title_contains, "GitHub");
+
+    let removed = remove_title_rule(0, &updated);
+    assert!(removed.title_rules.is_empty());
 }
 
 #[test]

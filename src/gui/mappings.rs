@@ -9,10 +9,10 @@ use egui::{
     ScrollArea, Stroke, TextEdit, Ui, Vec2, scroll_area::ScrollBarVisibility,
 };
 
-use crate::config::{AppConfig, AppMapping};
+use crate::config::{AppConfig, AppMapping, TitleRule};
 use crate::gui::icons::{IconStore, import_custom_icon_png};
 use crate::gui::{save_config_safely, theme};
-use crate::mappings::{MappingCatalog, sanitize_icon_key, strip_exe_suffix};
+use crate::mappings::{MappingCatalog, normalize_lookup_key, sanitize_icon_key, strip_exe_suffix};
 
 /// Debounce window for live search queries in milliseconds.
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -156,6 +156,7 @@ pub struct MappingsState {
     cached_key: Option<(u64, String, MappingFilter)>,
     pending_remove_key: Option<String>,
     modal: Option<MappingModalState>,
+    title_rules_modal: Option<TitleRulesModalState>,
     feedback: Option<(String, bool)>,
 }
 
@@ -172,8 +173,45 @@ impl Default for MappingsState {
             cached_key: None,
             pending_remove_key: None,
             modal: None,
+            title_rules_modal: None,
             feedback: None,
         }
+    }
+}
+
+#[derive(Default)]
+struct TitleRulesModalState {
+    edit_index: Option<usize>,
+    process: String,
+    title_contains: String,
+    display_name: String,
+    icon_key: String,
+    detail: String,
+    hide_title: bool,
+    error: Option<String>,
+}
+
+impl TitleRulesModalState {
+    fn clear_form(&mut self) {
+        self.edit_index = None;
+        self.process.clear();
+        self.title_contains.clear();
+        self.display_name.clear();
+        self.icon_key.clear();
+        self.detail.clear();
+        self.hide_title = false;
+        self.error = None;
+    }
+
+    fn load_rule(&mut self, index: usize, rule: &TitleRule) {
+        self.edit_index = Some(index);
+        self.process = rule.process.clone();
+        self.title_contains = rule.title_contains.clone();
+        self.display_name = rule.name.clone();
+        self.icon_key = rule.icon.clone();
+        self.detail = rule.detail.clone();
+        self.hide_title = rule.hide_title;
+        self.error = None;
     }
 }
 
@@ -253,11 +291,11 @@ impl MappingsState {
             self.last_search_edit = None;
         }
 
-        // Single-row toolbar: search input + segmented filter + primary Add mapping button.
+        // Single-row toolbar: search input + segmented filter + Title rules + Add mapping button.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
 
-            let filter_and_cta_width = 330.0;
+            let filter_and_cta_width = 450.0;
             let search_width = (ui.available_width() - filter_and_cta_width).max(160.0);
 
             let search_resp = ui.add(
@@ -294,9 +332,19 @@ impl MappingsState {
                 });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
                 if theme::primary_button(ui, "Add mapping").clicked() {
                     self.pending_remove_key = None;
+                    self.title_rules_modal = None;
                     self.modal = Some(MappingModalState::new_empty());
+                }
+
+                let rules_label = format!("Title rules ({})", config.title_rules.len());
+                if theme::secondary_button(ui, &rules_label).clicked() {
+                    self.pending_remove_key = None;
+                    self.modal = None;
+                    self.title_rules_modal = Some(TitleRulesModalState::default());
                 }
             });
         });
@@ -682,6 +730,16 @@ impl MappingsState {
             updated_config = Some(saved_cfg);
         }
 
+        // Focused Title Rules modal dialog (Esc closes).
+        if let Some(saved_cfg) = self.show_title_rules_modal(
+            ui.ctx(),
+            updated_config.as_ref().unwrap_or(config),
+            config_path,
+            startup_config_blocked,
+        ) {
+            updated_config = Some(saved_cfg);
+        }
+
         updated_config
     }
 
@@ -919,6 +977,304 @@ impl MappingsState {
 
         updated_config
     }
+
+    fn show_title_rules_modal(
+        &mut self,
+        ctx: &egui::Context,
+        config: &AppConfig,
+        config_path: &Path,
+        startup_config_blocked: bool,
+    ) -> Option<AppConfig> {
+        let mut close_modal = false;
+        let mut updated_config = None;
+
+        self.title_rules_modal.as_ref()?;
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.title_rules_modal = None;
+            return None;
+        }
+
+        let modal_resp = Modal::new(Id::unique("zenrpc_title_rules_modal"))
+            .frame(theme::card_frame())
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+
+                if let Some(form) = self.title_rules_modal.as_mut() {
+                    ui.label(
+                        RichText::new("Title rules")
+                            .font(theme::semibold_font(15.0))
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Match a process and window title substring before app mappings (use * for any process).",
+                        )
+                        .font(theme::regular_font(11.5))
+                        .color(theme::TEXT_MUTED),
+                    );
+
+                    ui.add_space(theme::SPACE_SM);
+                    theme::hairline_divider(ui);
+                    ui.add_space(theme::SPACE_SM);
+
+                    if config.title_rules.is_empty() {
+                        ui.label(
+                            RichText::new("No title rules configured yet.")
+                                .font(theme::regular_font(12.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                    } else {
+                        let mut edit_target: Option<usize> = None;
+                        let mut remove_target: Option<usize> = None;
+
+                        ScrollArea::vertical()
+                            .id_salt("zenrpc_title_rules_list")
+                            .max_height(108.0)
+                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                            .show(ui, |ui| {
+                                for (idx, rule) in config.title_rules.iter().enumerate() {
+                                    if idx > 0 {
+                                        theme::hairline_divider(ui);
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let summary = if rule.detail.trim().is_empty() {
+                                            format!("{}  ·  \"{}\"", rule.process, rule.title_contains)
+                                        } else {
+                                            format!(
+                                                "{}  ·  \"{}\" -> {}",
+                                                rule.process, rule.title_contains, rule.detail
+                                            )
+                                        };
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(summary)
+                                                    .font(theme::regular_font(12.0))
+                                                    .color(theme::TEXT_SECONDARY),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                                if theme::quiet_link_button(
+                                                    ui,
+                                                    "Remove",
+                                                    theme::STATUS_RED,
+                                                )
+                                                .clicked()
+                                                {
+                                                    remove_target = Some(idx);
+                                                }
+                                                if theme::quiet_link_button(
+                                                    ui,
+                                                    "Edit",
+                                                    theme::TEXT_SECONDARY,
+                                                )
+                                                .clicked()
+                                                {
+                                                    edit_target = Some(idx);
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                            });
+
+                        if let Some(idx) = edit_target
+                            && let Some(rule) = config.title_rules.get(idx)
+                        {
+                            form.load_rule(idx, rule);
+                        }
+
+                        if let Some(idx) = remove_target {
+                            if startup_config_blocked {
+                                form.error = Some(STARTUP_CORRUPT_SAVE_BLOCKED_MSG.to_string());
+                            } else {
+                                let next_cfg = remove_title_rule(idx, config);
+                                match save_config_safely(&next_cfg, config_path) {
+                                    Ok(()) => {
+                                        if form.edit_index == Some(idx) {
+                                            form.clear_form();
+                                        } else if let Some(cur) = form.edit_index
+                                            && cur > idx
+                                        {
+                                            form.edit_index = Some(cur - 1);
+                                        }
+                                        self.feedback = Some(("Removed title rule.".to_string(), false));
+                                        updated_config = Some(next_cfg);
+                                    }
+                                    Err(err) => {
+                                        form.error = Some(err);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ui.add_space(theme::SPACE_SM);
+                    theme::hairline_divider(ui);
+                    ui.add_space(theme::SPACE_SM);
+
+                    let half_w = ((ui.available_width() - theme::SPACE_SM) * 0.5).max(160.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                        ui.vertical(|ui| {
+                            ui.set_width(half_w);
+                            field_label(ui, "Process (or *)");
+                            ui.add(
+                                TextEdit::singleline(&mut form.process)
+                                    .hint_text("e.g. chrome.exe or *")
+                                    .desired_width(half_w)
+                                    .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(half_w);
+                            field_label(ui, "Title contains");
+                            ui.add(
+                                TextEdit::singleline(&mut form.title_contains)
+                                    .hint_text("e.g. YouTube")
+                                    .desired_width(half_w)
+                                    .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                        });
+                    });
+                    ui.add_space(theme::SPACE_SM);
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                        ui.vertical(|ui| {
+                            ui.set_width(half_w);
+                            field_label(ui, "Display name");
+                            ui.add(
+                                TextEdit::singleline(&mut form.display_name)
+                                    .hint_text("e.g. YouTube")
+                                    .desired_width(half_w)
+                                    .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(half_w);
+                            field_label(ui, "Icon key");
+                            ui.add(
+                                TextEdit::singleline(&mut form.icon_key)
+                                    .hint_text("e.g. youtube")
+                                    .desired_width(half_w)
+                                    .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                        });
+                    });
+                    ui.add_space(theme::SPACE_SM);
+
+                    field_label(ui, "Activity detail");
+                    ui.add(
+                        TextEdit::singleline(&mut form.detail)
+                            .hint_text("e.g. Watching video")
+                            .desired_width(f32::INFINITY)
+                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    ui.add_space(theme::SPACE_SM);
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Hide window title")
+                                .font(theme::regular_font(12.5))
+                                .color(theme::TEXT_PRIMARY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            theme::toggle_switch(ui, "Hide title rule window title", &mut form.hide_title);
+                        });
+                    });
+
+                    if let Some(err) = &form.error {
+                        ui.add_space(theme::SPACE_SM);
+                        ui.add(
+                            Label::new(
+                                RichText::new(err)
+                                    .font(theme::regular_font(12.0))
+                                    .color(theme::STATUS_RED),
+                            )
+                            .wrap(),
+                        );
+                    }
+
+                    ui.add_space(theme::SPACE_MD);
+                    theme::hairline_divider(ui);
+                    ui.add_space(theme::SPACE_SM);
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+
+                        let save_label = if form.edit_index.is_some() {
+                            "Update rule"
+                        } else {
+                            "Add rule"
+                        };
+                        if theme::primary_button(ui, save_label).clicked() {
+                            if startup_config_blocked {
+                                form.error = Some(STARTUP_CORRUPT_SAVE_BLOCKED_MSG.to_string());
+                            } else {
+                                let base_cfg = updated_config.as_ref().unwrap_or(config);
+                                match apply_title_rule_edit(
+                                    form.edit_index,
+                                    &form.process,
+                                    &form.title_contains,
+                                    &form.display_name,
+                                    &form.icon_key,
+                                    &form.detail,
+                                    form.hide_title,
+                                    base_cfg,
+                                ) {
+                                    Ok(next_cfg) => match save_config_safely(&next_cfg, config_path) {
+                                        Ok(()) => {
+                                            let was_edit = form.edit_index.is_some();
+                                            form.clear_form();
+                                            let msg = if was_edit {
+                                                "Updated title rule."
+                                            } else {
+                                                "Added title rule."
+                                            };
+                                            self.feedback = Some((msg.to_string(), false));
+                                            updated_config = Some(next_cfg);
+                                        }
+                                        Err(err) => {
+                                            form.error = Some(err);
+                                        }
+                                    },
+                                    Err(err) => {
+                                        form.error = Some(err);
+                                    }
+                                }
+                            }
+                        }
+
+                        if form.edit_index.is_some()
+                            && theme::secondary_button(ui, "Cancel edit").clicked()
+                        {
+                            form.clear_form();
+                        }
+
+                        if theme::secondary_button(ui, "Close").clicked() {
+                            close_modal = true;
+                        }
+                    });
+                }
+            });
+
+        if modal_resp.should_close() || close_modal {
+            self.title_rules_modal = None;
+        }
+
+        updated_config
+    }
 }
 
 fn field_label(ui: &mut Ui, label: &str) {
@@ -1060,4 +1416,69 @@ pub fn apply_mapping_edit(
     }
 
     Ok((next_cfg, proc_key.to_string(), reverted_to_default))
+}
+
+/// Validates title-rule fields and inserts or updates an entry in `config.title_rules`.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_title_rule_edit(
+    edit_index: Option<usize>,
+    process: &str,
+    title_contains: &str,
+    display_name: &str,
+    icon_key: &str,
+    detail: &str,
+    hide_title: bool,
+    config: &AppConfig,
+) -> Result<AppConfig, String> {
+    let proc_trimmed = process.trim();
+    let normalized_proc = if proc_trimmed == "*" {
+        "*".to_string()
+    } else {
+        normalize_lookup_key(proc_trimmed)
+    };
+    if normalized_proc.is_empty() {
+        return Err("Process name (or '*' for any app) is required.".to_string());
+    }
+
+    let trimmed_contains = title_contains.trim();
+    if trimmed_contains.is_empty() {
+        return Err("Title substring is required.".to_string());
+    }
+
+    let raw_icon = icon_key.trim();
+    let icon = if raw_icon.is_empty() {
+        String::new()
+    } else {
+        sanitize_icon_key(raw_icon).ok_or_else(|| {
+            "Icon key must contain only letters, digits, underscores, or hyphens.".to_string()
+        })?
+    };
+
+    let rule = TitleRule {
+        process: normalized_proc,
+        title_contains: trimmed_contains.to_string(),
+        name: display_name.trim().to_string(),
+        icon,
+        detail: detail.trim().to_string(),
+        hide_title,
+    };
+
+    let mut next_cfg = config.clone();
+    if let Some(idx) = edit_index
+        && idx < next_cfg.title_rules.len()
+    {
+        next_cfg.title_rules[idx] = rule;
+    } else {
+        next_cfg.title_rules.push(rule);
+    }
+    Ok(next_cfg)
+}
+
+/// Removes the title rule at `index` from `config.title_rules` when in bounds.
+pub fn remove_title_rule(index: usize, config: &AppConfig) -> AppConfig {
+    let mut next_cfg = config.clone();
+    if index < next_cfg.title_rules.len() {
+        next_cfg.title_rules.remove(index);
+    }
+    next_cfg
 }
