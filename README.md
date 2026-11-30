@@ -8,18 +8,20 @@
   <img src="https://img.shields.io/badge/License-GPL%20v3-blue" alt="GPL-3.0-only">
 </p>
 
-> **Current Release (`v1.0.0-rust` on `main`):** ZenRPC is now a standalone native Rust binary for Windows x64 (Linux support follows in `R5`). The archived Python `v0.2.1` version remains preserved on branch `legacy/python` and tag `v0.2.1-python`.
+> **Current Release (`v1.1.0`):** ZenRPC is a standalone native Rust binary for Windows x64 (Linux support follows in `R5`). The archived Python `v0.2.1` version remains preserved on branch `legacy/python` and tag `v0.2.1-python`.
 
 ---
 
 ## What ZenRPC Does
 
-ZenRPC runs quietly in your Windows system tray, detects your focused desktop application via Win32 APIs, and publishes it to your Discord profile through local Discord IPC.
+ZenRPC runs quietly in your Windows system tray, detects your focused desktop application via Win32 APIs, and broadcasts it to your Discord profile through local Discord IPC.
 
 - **Single standalone executable:** Run `zenrpc.exe` directly — no Python runtime, virtual environments, Electron, or WebView dependencies.
 - **Native Rust GUI & System Tray:** Matte dark `egui`/`eframe` dashboard with a dynamic Blurple (active) / Coral Red (locked) tray icon and four launch modes (`--gui`, `--minimized`, `--tray`, `--headless`).
-- **Fast local detection + Discord-safe updates:** Polls your active window every **2 seconds** so the dashboard and elapsed timer stay accurate while keeping outbound Discord `set_activity` updates rate-limited to `>= 15` seconds.
-- **Smart per-app timers & Lock-to-self guard:** Resets elapsed time when switching apps, keeps it continuous across tabs or files in the same app, and locks onto your active work app instead of `zenrpc.exe`.
+- **Privacy Filtering (`#16`):** Exclude sensitive processes (`exclude_processes` blacklist), hide window titles per app (`hide_title`), or switch on **Private mode** from the Dashboard or Tray to mask activity with a custom status line while keeping your timer intact.
+- **Smart Detection (`#37`):** Distinguish browser tabs or sub-apps with **Title rules**, detect Windows Store / UWP apps (`ApplicationFrameHost.exe`) accurately, and clear presence automatically after configurable AFK inactivity (`idle_timeout_secs` via `GetLastInputInfo`).
+- **Richer Presence & Custom Status (`#33`):** Customize per-app `ActivityType` (`Playing`, `Listening`, `Watching`, `Competing`), optional `small_image` / `small_text`, up to 2 validated `https://` buttons, or set a one-click **Custom status** override from the Activity tab.
+- **Opt-in Rotating File Logging (`#17`):** Enable `log_to_file` in Settings to write size-rotated logs (`logs/zenrpc.log`, max `1 MB` × `2` backups) with a quick **Open logs folder** link.
 - **151 built-in app rules & custom PNG previews:** Ships with 59 embedded 512×512 RGBA PNG assets in [`assets/art_assets/`](assets/art_assets/), deduplicated cleanly by host OS in the Mappings table, plus local `icons/` overrides via **Import PNG**.
 - **Resilient & safe by default:** Translates Discord socket errors into clear status messages, reconnects automatically when Discord opens, preserves corrupt `config.json` files without overwriting them, and rolls back Windows Registry autostart changes if saving `config.json` fails.
 
@@ -43,7 +45,7 @@ Discord only renders Rich Presence images uploaded under your own Application ID
 
 ### 3. Run ZenRPC
 
-- **Prebuilt release (`v1.0.0-rust`):** Download `zenrpc.exe` from [GitHub Releases](https://github.com/ViolaPeracia/ZenRPC/releases/latest) and double-click it. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
+- **Prebuilt release:** Download `zenrpc.exe` from [GitHub Releases](https://github.com/ViolaPeracia/ZenRPC/releases/latest) and double-click it. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
 - **Build from source:**
   ```powershell
   cargo build --release
@@ -115,16 +117,16 @@ Example minimal `config.json`:
 - Built-in rules (`data/default_mappings.json`) stay embedded in `zenrpc.exe`; `config.json` only stores your settings and custom overrides.
 - Matching is case-insensitive and `.exe`-agnostic, with your custom mappings taking priority over built-in defaults.
 - **Custom preview icons:** Click **Import PNG** in the Mapping modal (or place `<icon_key>.png` inside the `icons/` folder next to `config.json`). **Import PNG** updates the local ZenRPC preview only (validated for PNG signature, `<= 4 MB`, and `<= 4096×4096` header dimensions); upload the same key to Discord Developer Portal for Discord to display it.
-- Timing bounds are clamped safely in `src/config.rs`: `update_interval` in `15..=86400` seconds and `reconnect_delay` in `5..=86400` seconds.
+- Timing bounds are clamped safely in `src/config.rs`: `update_interval` in `15..=86400` seconds, `reconnect_delay` in `5..=86400` seconds, and non-zero `idle_timeout_secs` in `60..=86400` seconds (`0` disables AFK clearing).
 
 ---
 
 ## Documentation & Contributing
 
 - **[AGENTS.md](AGENTS.md):** Engineering constraints, module map, UI guardrails, and verification gates.
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):** Actor concurrency model, decoupled polling, config/Registry safety, and 3-tier icon pipeline.
-- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md):** Local Rust toolchain setup, offline tests (`70` passing), logo/icon resources, and adding built-in apps.
-- **[docs/ROADMAP.md](docs/ROADMAP.md):** Completed `v1.0.0-rust` milestones (`R0`–`R4`) and active roadmap (`v1.1`, `v1.2`, and the `R5` Linux port).
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):** Actor concurrency model, precedence rules, rotating logger, config/Registry safety, and 3-tier icon pipeline.
+- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md):** Local Rust toolchain setup, offline test suite, logo/icon resources, and adding built-in apps.
+- **[docs/ROADMAP.md](docs/ROADMAP.md):** Completed `v1.0.0-rust` / `v1.1.0` milestones and upcoming roadmap (`v1.2`, `R5` Linux port).
 
 ---
 

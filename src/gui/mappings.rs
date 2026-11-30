@@ -9,10 +9,14 @@ use egui::{
     ScrollArea, Stroke, TextEdit, Ui, Vec2, scroll_area::ScrollBarVisibility,
 };
 
-use crate::config::{AppConfig, AppMapping, TitleRule};
+use crate::config::{
+    AppConfig, AppMapping, DISCORD_MAX_BUTTON_LABEL_BYTES, DISCORD_MAX_BUTTONS,
+    PresenceActivityType, PresenceButton, TitleRule, is_valid_https_button_url,
+};
 use crate::gui::icons::{IconStore, import_custom_icon_png};
 use crate::gui::{save_config_safely, theme};
 use crate::mappings::{MappingCatalog, normalize_lookup_key, sanitize_icon_key, strip_exe_suffix};
+use crate::rpc::DISCORD_MIN_FIELD_CHARS;
 
 /// Debounce window for live search queries in milliseconds.
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -222,6 +226,11 @@ struct MappingModalState {
     icon_key: String,
     detail: String,
     hide_title: bool,
+    activity_type: PresenceActivityType,
+    show_advanced: bool,
+    small_image: String,
+    small_text: String,
+    button_rows: [(String, String); 2],
     error: Option<String>,
     import_notice: Option<String>,
 }
@@ -235,12 +244,27 @@ impl MappingModalState {
             icon_key: String::new(),
             detail: String::new(),
             hide_title: false,
+            activity_type: PresenceActivityType::Playing,
+            show_advanced: false,
+            small_image: String::new(),
+            small_text: String::new(),
+            button_rows: [
+                (String::new(), String::new()),
+                (String::new(), String::new()),
+            ],
             error: None,
             import_notice: None,
         }
     }
 
     fn from_row(row: &MappingRow) -> Self {
+        let mut button_rows = [
+            (String::new(), String::new()),
+            (String::new(), String::new()),
+        ];
+        for (idx, btn) in row.mapping.buttons.iter().take(2).enumerate() {
+            button_rows[idx] = (btn.label.clone(), btn.url.clone());
+        }
         Self {
             original_key: row.is_custom.then(|| row.process_key.clone()),
             process_key: row.process_key.clone(),
@@ -248,6 +272,11 @@ impl MappingModalState {
             icon_key: row.mapping.icon.clone(),
             detail: row.mapping.detail.clone(),
             hide_title: row.mapping.hide_title,
+            activity_type: row.mapping.activity_type,
+            show_advanced: false,
+            small_image: row.mapping.small_image.clone(),
+            small_text: row.mapping.small_text.clone(),
+            button_rows,
             error: None,
             import_notice: None,
         }
@@ -809,104 +838,166 @@ impl MappingsState {
                         });
                     });
 
-                    ui.add_space(theme::SPACE_LG);
+                    ui.add_space(theme::SPACE_MD);
                     theme::hairline_divider(ui);
-                    ui.add_space(theme::SPACE_LG);
-
-                    // Process name
-                    field_label(ui, "Process name");
-                    ui.add(
-                        TextEdit::singleline(&mut form.process_key)
-                            .hint_text("e.g. code.exe or myapp")
-                            .desired_width(f32::INFINITY)
-                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
-                            .align(Align2::LEFT_CENTER),
-                    );
                     ui.add_space(theme::SPACE_MD);
 
-                    // Display name
-                    field_label(ui, "Display name");
-                    ui.add(
-                        TextEdit::singleline(&mut form.display_name)
-                            .hint_text("e.g. Visual Studio Code")
-                            .desired_width(f32::INFINITY)
-                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
-                            .align(Align2::LEFT_CENTER),
-                    );
-                    ui.add_space(theme::SPACE_MD);
-
-                    // Icon key + Import PNG button
-                    field_label(ui, "Icon key");
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                        let input_w = (ui.available_width() - 108.0).max(180.0);
-                        ui.add(
-                            TextEdit::singleline(&mut form.icon_key)
-                                .hint_text("e.g. vscode")
-                                .desired_width(input_w)
-                                .min_size(Vec2::new(input_w, theme::CONTROL_HEIGHT))
-                                .align(Align2::LEFT_CENTER),
-                        );
-
-                        if theme::secondary_button(ui, "Import PNG").clicked() {
-                            handle_png_import(form, icons);
-                        }
-                    });
-                    ui.add_space(theme::SPACE_XS);
-                    ui.add(
-                        Label::new(
-                            RichText::new(
-                                "Letters, digits, _ and - only. Import PNG updates local preview only; upload the same key in Discord Developer Portal for Discord.",
-                            )
-                            .font(theme::regular_font(11.5))
-                            .color(theme::TEXT_MUTED),
-                        )
-                        .wrap(),
-                    );
-                    if let Some(notice) = &form.import_notice {
-                        ui.add_space(theme::SPACE_XS);
-                        ui.label(
-                            RichText::new(notice)
-                                .font(theme::regular_font(11.5))
-                                .color(theme::STATUS_EMERALD),
-                        );
-                    }
-                    ui.add_space(theme::SPACE_MD);
-
-                    // Activity detail
-                    field_label(ui, "Activity detail");
-                    ui.add(
-                        TextEdit::singleline(&mut form.detail)
-                            .hint_text("e.g. Editing code")
-                            .desired_width(f32::INFINITY)
-                            .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
-                            .align(Align2::LEFT_CENTER),
-                    );
-                    ui.add_space(theme::SPACE_SM);
-
-                    // Per-app window title suppression
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Hide window title")
-                                    .font(theme::regular_font(13.0))
-                                    .color(theme::TEXT_PRIMARY),
+                    ScrollArea::vertical()
+                        .id_salt("zenrpc_mapping_modal_body")
+                        .max_height(310.0)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                        .show(ui, |ui| {
+                            // Process name
+                            field_label(ui, "Process name");
+                            ui.add(
+                                TextEdit::singleline(&mut form.process_key)
+                                    .hint_text("e.g. code.exe or myapp")
+                                    .desired_width(f32::INFINITY)
+                                    .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
                             );
-                            ui.label(
-                                RichText::new(
-                                    "Omit window title even when global title sharing is on.",
+                            ui.add_space(theme::SPACE_SM);
+
+                            // Display name
+                            field_label(ui, "Display name");
+                            ui.add(
+                                TextEdit::singleline(&mut form.display_name)
+                                    .hint_text("e.g. Visual Studio Code")
+                                    .desired_width(f32::INFINITY)
+                                    .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                            ui.add_space(theme::SPACE_SM);
+
+                            // Icon key + Import PNG button
+                            field_label(ui, "Icon key");
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                let input_w = (ui.available_width() - 108.0).max(180.0);
+                                ui.add(
+                                    TextEdit::singleline(&mut form.icon_key)
+                                        .hint_text("e.g. vscode")
+                                        .desired_width(input_w)
+                                        .min_size(Vec2::new(input_w, theme::CONTROL_HEIGHT))
+                                        .align(Align2::LEFT_CENTER),
+                                );
+
+                                if theme::secondary_button(ui, "Import PNG").clicked() {
+                                    handle_png_import(form, icons);
+                                }
+                            });
+                            ui.add_space(theme::SPACE_XS);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(
+                                        "Letters, digits, _ and - only. Import PNG updates local preview only; upload the same key in Discord Developer Portal for Discord.",
+                                    )
+                                    .font(theme::regular_font(11.5))
+                                    .color(theme::TEXT_MUTED),
                                 )
-                                .font(theme::regular_font(11.5))
-                                .color(theme::TEXT_MUTED),
+                                .wrap(),
                             );
+                            if let Some(notice) = &form.import_notice {
+                                ui.add_space(theme::SPACE_XS);
+                                ui.label(
+                                    RichText::new(notice)
+                                        .font(theme::regular_font(11.5))
+                                        .color(theme::STATUS_EMERALD),
+                                );
+                            }
+                            ui.add_space(theme::SPACE_SM);
+
+                            // Activity detail
+                            field_label(ui, "Activity detail");
+                            ui.add(
+                                TextEdit::singleline(&mut form.detail)
+                                    .hint_text("e.g. Editing code")
+                                    .desired_width(f32::INFINITY)
+                                    .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                            ui.add_space(theme::SPACE_SM);
+
+                            // Activity type selector
+                            field_label(ui, "Activity type");
+                            activity_type_selector(ui, &mut form.activity_type);
+                            ui.add_space(theme::SPACE_SM);
+
+                            // Per-app window title suppression
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("Hide window title")
+                                            .font(theme::regular_font(13.0))
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.label(
+                                        RichText::new(
+                                            "Omit window title even when global title sharing is on.",
+                                        )
+                                        .font(theme::regular_font(11.5))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    theme::toggle_switch(ui, "Hide window title", &mut form.hide_title);
+                                });
+                            });
+                            ui.add_space(theme::SPACE_SM);
+
+                            // Collapsible Advanced (small icon & buttons)
+                            let adv_label = if form.show_advanced {
+                                "Hide advanced (small icon & buttons)"
+                            } else {
+                                "Advanced (small icon & buttons)"
+                            };
+                            if theme::quiet_link_button(ui, adv_label, theme::TEXT_SECONDARY)
+                                .clicked()
+                            {
+                                form.show_advanced = !form.show_advanced;
+                            }
+
+                            if form.show_advanced {
+                                ui.add_space(theme::SPACE_XS);
+                                theme::hairline_divider(ui);
+                                ui.add_space(theme::SPACE_SM);
+
+                                let half_w =
+                                    ((ui.available_width() - theme::SPACE_SM) * 0.5).max(140.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                    ui.vertical(|ui| {
+                                        ui.set_width(half_w);
+                                        field_label(ui, "Small icon key");
+                                        ui.add(
+                                            TextEdit::singleline(&mut form.small_image)
+                                                .hint_text("optional key")
+                                                .desired_width(half_w)
+                                                .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
+                                                .align(Align2::LEFT_CENTER),
+                                        );
+                                    });
+                                    ui.vertical(|ui| {
+                                        ui.set_width(half_w);
+                                        field_label(ui, "Small icon tooltip");
+                                        ui.add(
+                                            TextEdit::singleline(&mut form.small_text)
+                                                .hint_text("optional hover text")
+                                                .desired_width(half_w)
+                                                .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
+                                                .align(Align2::LEFT_CENTER),
+                                        );
+                                    });
+                                });
+                                ui.add_space(theme::SPACE_SM);
+
+                                button_rows_editor(ui, &mut form.button_rows);
+                            }
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            theme::toggle_switch(ui, "Hide window title", &mut form.hide_title);
-                        });
-                    });
 
                     if let Some(err) = &form.error {
-                        ui.add_space(theme::SPACE_MD);
+                        ui.add_space(theme::SPACE_SM);
                         ui.add(
                             Label::new(
                                 RichText::new(err)
@@ -917,7 +1008,7 @@ impl MappingsState {
                         );
                     }
 
-                    ui.add_space(theme::SPACE_LG);
+                    ui.add_space(theme::SPACE_MD);
                     theme::hairline_divider(ui);
                     ui.add_space(theme::SPACE_MD);
 
@@ -928,6 +1019,14 @@ impl MappingsState {
                             if startup_config_blocked {
                                 form.error = Some(STARTUP_CORRUPT_SAVE_BLOCKED_MSG.to_string());
                             } else {
+                                let buttons: Vec<PresenceButton> = form
+                                    .button_rows
+                                    .iter()
+                                    .map(|(label, url)| PresenceButton {
+                                        label: label.clone(),
+                                        url: url.clone(),
+                                    })
+                                    .collect();
                                 match apply_mapping_edit(
                                     form.original_key.as_deref(),
                                     &form.process_key,
@@ -935,6 +1034,10 @@ impl MappingsState {
                                     &form.icon_key,
                                     &form.detail,
                                     form.hide_title,
+                                    form.activity_type,
+                                    &form.small_image,
+                                    &form.small_text,
+                                    &buttons,
                                     config,
                                     catalog,
                                 ) {
@@ -1358,6 +1461,99 @@ pub fn derive_icon_key_from_process(process_key: &str) -> Option<String> {
     sanitize_icon_key(cleaned.trim_matches('_'))
 }
 
+/// Renders a compact flat segmented selector for [`PresenceActivityType`].
+pub fn activity_type_selector(ui: &mut Ui, selected: &mut PresenceActivityType) {
+    Frame::new()
+        .fill(theme::BG_CANVAS)
+        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
+        .corner_radius(CornerRadius::same(theme::CONTROL_RADIUS))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (variant, label) in [
+                    (PresenceActivityType::Playing, "Playing"),
+                    (PresenceActivityType::Listening, "Listening"),
+                    (PresenceActivityType::Watching, "Watching"),
+                    (PresenceActivityType::Competing, "Competing"),
+                ] {
+                    if theme::segmented_item(ui, label, *selected == variant).clicked() {
+                        *selected = variant;
+                    }
+                }
+            });
+        });
+}
+
+/// Renders up to 2 compact `(label, https:// URL)` button input rows.
+pub fn button_rows_editor(ui: &mut Ui, rows: &mut [(String, String); 2]) {
+    field_label(ui, "Buttons (optional, max 2, https:// only)");
+    let label_w = 126.0;
+    let url_w = (ui.available_width() - label_w - theme::SPACE_SM).max(160.0);
+    for (idx, (label, url)) in rows.iter_mut().enumerate() {
+        if idx > 0 {
+            ui.add_space(theme::SPACE_XS);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+            ui.add(
+                TextEdit::singleline(label)
+                    .hint_text(format!("Button {} label", idx + 1))
+                    .desired_width(label_w)
+                    .min_size(Vec2::new(label_w, theme::CONTROL_HEIGHT))
+                    .align(Align2::LEFT_CENTER),
+            );
+            ui.add(
+                TextEdit::singleline(url)
+                    .hint_text("https://...")
+                    .desired_width(url_w)
+                    .min_size(Vec2::new(url_w, theme::CONTROL_HEIGHT))
+                    .align(Align2::LEFT_CENTER),
+            );
+        });
+    }
+}
+
+/// Validates up to 2 Rich Presence buttons (`2..=32` byte labels and valid `https://` URLs).
+///
+/// Completely empty `(label, url)` pairs are skipped cleanly.
+pub fn validate_presence_buttons(
+    buttons: &[PresenceButton],
+) -> Result<Vec<PresenceButton>, String> {
+    let mut out = Vec::with_capacity(DISCORD_MAX_BUTTONS);
+    for (idx, btn) in buttons.iter().enumerate() {
+        let label = btn.label.trim();
+        let url = btn.url.trim();
+        if label.is_empty() && url.is_empty() {
+            continue;
+        }
+        if out.len() >= DISCORD_MAX_BUTTONS {
+            return Err(format!(
+                "At most {DISCORD_MAX_BUTTONS} Rich Presence buttons are supported."
+            ));
+        }
+        if label.chars().count() < DISCORD_MIN_FIELD_CHARS
+            || label.len() > DISCORD_MAX_BUTTON_LABEL_BYTES
+        {
+            return Err(format!(
+                "Button {} label must be {DISCORD_MIN_FIELD_CHARS}–{DISCORD_MAX_BUTTON_LABEL_BYTES} bytes.",
+                idx + 1
+            ));
+        }
+        if !is_valid_https_button_url(url) {
+            return Err(format!(
+                "Button {} URL must start with https:// and contain a valid host without spaces.",
+                idx + 1
+            ));
+        }
+        out.push(PresenceButton {
+            label: label.to_string(),
+            url: url.to_string(),
+        });
+    }
+    Ok(out)
+}
+
 /// Validates mapping modal fields and builds the updated `AppConfig`.
 ///
 /// Returns `(next_config, saved_process_key, reverted_to_builtin_default)`.
@@ -1371,6 +1567,10 @@ pub fn apply_mapping_edit(
     icon_key: &str,
     detail: &str,
     hide_title: bool,
+    activity_type: PresenceActivityType,
+    small_image: &str,
+    small_text: &str,
+    buttons: &[PresenceButton],
     config: &AppConfig,
     catalog: &MappingCatalog,
 ) -> Result<(AppConfig, String, bool), String> {
@@ -1388,12 +1588,26 @@ pub fn apply_mapping_edit(
         })?
     };
 
+    let raw_small = small_image.trim();
+    let small_image = if raw_small.is_empty() {
+        String::new()
+    } else {
+        sanitize_icon_key(raw_small).ok_or_else(|| {
+            "Small icon key must contain only letters, digits, underscores, or hyphens.".to_string()
+        })?
+    };
+
+    let validated_buttons = validate_presence_buttons(buttons)?;
+
     let mapping = AppMapping {
         name: display_name.trim().to_string(),
         icon,
         detail: detail.trim().to_string(),
         hide_title,
-        ..AppMapping::default()
+        activity_type,
+        small_image,
+        small_text: small_text.trim().to_string(),
+        buttons: validated_buttons,
     };
 
     let mut next_cfg = config.clone();

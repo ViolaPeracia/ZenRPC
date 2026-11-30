@@ -254,6 +254,7 @@ fn tray_tooltip_and_menu_labels_reflect_snapshot_state() {
         rpc_enabled: true,
         locked: true,
         private_mode: true,
+        manual_mode: true,
         app_name: Some("Private Mode".to_string()),
         ..EngineSnapshot::default()
     };
@@ -261,4 +262,14 @@ fn tray_tooltip_and_menu_labels_reflect_snapshot_state() {
     assert_eq!(private_toggle_label(&private), "Disable Private Mode");
     assert_eq!(lock_toggle_label(&private), "Unlock");
     assert_eq!(private_toggle_label(&active), "Enable Private Mode");
+
+    let custom = EngineSnapshot {
+        status: ConnectionStatus::Connected,
+        rpc_enabled: true,
+        manual_mode: true,
+        private_mode: false,
+        app_name: Some("Focus Session".to_string()),
+        ..EngineSnapshot::default()
+    };
+    assert_eq!(tray_tooltip_for_snapshot(&custom), "ZenRPC [Custom]");
 }

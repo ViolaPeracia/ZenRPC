@@ -19,8 +19,10 @@ use egui::{
 use crate::config::{
     AppConfig, ConfigError, icons_dir_for_config, load_config, save_config_atomic,
 };
-use crate::engine::{ConnectionStatus, EngineCommand, EngineHandle, EngineSnapshot};
-use crate::gui::dashboard::DashboardAction;
+use crate::engine::{ConnectionStatus, EngineCommand, EngineHandle, EngineSnapshot, ManualStatus};
+use crate::gui::dashboard::{
+    CustomStatusModalResult, CustomStatusModalState, DashboardAction, show_custom_status_modal,
+};
 use crate::gui::icons::IconStore;
 use crate::gui::mappings::MappingsState;
 use crate::gui::settings::SettingsForm;
@@ -169,6 +171,8 @@ struct ZenRpcApp {
     icons: IconStore,
     mappings_state: MappingsState,
     settings_form: SettingsForm,
+    custom_status_modal: Option<CustomStatusModalState>,
+    last_manual_status: Option<ManualStatus>,
     dashboard_note: Option<(String, bool)>,
     startup_config_warning: Option<String>,
     visible: bool,
@@ -217,6 +221,8 @@ impl ZenRpcApp {
             icons: IconStore::new(icons_dir),
             mappings_state: MappingsState::default(),
             settings_form,
+            custom_status_modal: None,
+            last_manual_status: None,
             dashboard_note: None,
             startup_config_warning: startup_config_error,
             visible,
@@ -305,6 +311,15 @@ impl ZenRpcApp {
                                 RichText::new("Private")
                                     .font(theme::semibold_font(12.0))
                                     .color(theme::STATUS_AMBER),
+                            );
+                            ui.add_space(theme::SPACE_XS);
+                        }
+
+                        if snapshot.manual_mode && !snapshot.private_mode {
+                            ui.label(
+                                RichText::new("Custom")
+                                    .font(theme::semibold_font(12.0))
+                                    .color(theme::ACCENT_BLURPLE),
                             );
                             ui.add_space(theme::SPACE_XS);
                         }
@@ -491,6 +506,20 @@ impl eframe::App for ZenRpcApp {
                                 self.dashboard_note = None;
                                 let _ = self.engine.send(EngineCommand::TogglePrivateMode);
                             }
+                            DashboardAction::OpenCustomStatus => {
+                                self.dashboard_note = None;
+                                let prefill = snapshot
+                                    .manual_mode
+                                    .then_some(self.last_manual_status.as_ref())
+                                    .flatten();
+                                self.custom_status_modal =
+                                    Some(CustomStatusModalState::from_manual(prefill));
+                            }
+                            DashboardAction::ClearCustomStatus => {
+                                self.dashboard_note = None;
+                                self.last_manual_status = None;
+                                let _ = self.engine.send(EngineCommand::SetManualStatus(None));
+                            }
                             DashboardAction::ReloadConfig => {
                                 self.pending_manual_reload = true;
                                 self.dashboard_note = None;
@@ -538,6 +567,29 @@ impl eframe::App for ZenRpcApp {
                     }
                 }
             });
+
+        if let Some(modal_form) = self.custom_status_modal.as_mut()
+            && let Some(outcome) =
+                show_custom_status_modal(ui.ctx(), modal_form, snapshot.manual_mode)
+        {
+            match outcome {
+                CustomStatusModalResult::Apply(manual) => {
+                    self.last_manual_status = Some(manual.clone());
+                    let _ = self
+                        .engine
+                        .send(EngineCommand::SetManualStatus(Some(manual)));
+                    self.custom_status_modal = None;
+                }
+                CustomStatusModalResult::Clear => {
+                    self.last_manual_status = None;
+                    let _ = self.engine.send(EngineCommand::SetManualStatus(None));
+                    self.custom_status_modal = None;
+                }
+                CustomStatusModalResult::Cancel => {
+                    self.custom_status_modal = None;
+                }
+            }
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

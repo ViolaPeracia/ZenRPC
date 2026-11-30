@@ -80,6 +80,8 @@ pub fn tray_tooltip_for_snapshot(snapshot: &EngineSnapshot) -> String {
         "ZenRPC (Paused)".to_string()
     } else if snapshot.private_mode {
         "ZenRPC [Private]".to_string()
+    } else if snapshot.manual_mode {
+        "ZenRPC [Custom]".to_string()
     } else if snapshot.locked {
         "ZenRPC [Locked]".to_string()
     } else {
@@ -135,6 +137,7 @@ pub struct SystemTrayController {
     toggle_rpc_item: MenuItem,
     toggle_lock_item: MenuItem,
     toggle_private_item: MenuItem,
+    clear_custom_item: MenuItem,
     reload_item_id: MenuId,
     open_config_item_id: MenuId,
     quit_item_id: MenuId,
@@ -147,6 +150,7 @@ pub struct SystemTrayController {
     last_lock_label: String,
     last_lock_enabled: bool,
     last_private_label: String,
+    last_manual_mode: bool,
 }
 
 impl SystemTrayController {
@@ -163,6 +167,7 @@ impl SystemTrayController {
         let initial_lock_label = lock_toggle_label(&initial);
         let initial_lock_enabled = !initial.private_mode;
         let initial_private_label = private_toggle_label(&initial).to_string();
+        let initial_manual_mode = initial.manual_mode;
 
         let menu = Menu::new();
 
@@ -181,6 +186,7 @@ impl SystemTrayController {
         let toggle_rpc_item = MenuItem::new(&initial_rpc_label, true, None);
         let toggle_lock_item = MenuItem::new(&initial_lock_label, initial_lock_enabled, None);
         let toggle_private_item = MenuItem::new(&initial_private_label, true, None);
+        let clear_custom_item = MenuItem::new("Clear Custom Status", initial_manual_mode, None);
         let reload_item = MenuItem::new("Reload config", true, None);
         let open_config_item = MenuItem::new("Open config.json", true, None);
         let quit_item = MenuItem::new("Quit", true, None);
@@ -195,6 +201,8 @@ impl SystemTrayController {
             .map_err(|err| format!("Failed to add Lock toggle item: {err}"))?;
         menu.append(&toggle_private_item)
             .map_err(|err| format!("Failed to add Private Mode toggle item: {err}"))?;
+        menu.append(&clear_custom_item)
+            .map_err(|err| format!("Failed to add Clear Custom Status item: {err}"))?;
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|err| format!("Failed to add menu separator: {err}"))?;
         menu.append(&reload_item)
@@ -222,6 +230,7 @@ impl SystemTrayController {
             toggle_rpc_item,
             toggle_lock_item,
             toggle_private_item,
+            clear_custom_item,
             reload_item_id,
             open_config_item_id,
             quit_item_id,
@@ -234,6 +243,7 @@ impl SystemTrayController {
             last_lock_label: initial_lock_label,
             last_lock_enabled: initial_lock_enabled,
             last_private_label: initial_private_label,
+            last_manual_mode: initial_manual_mode,
         })
     }
 
@@ -286,6 +296,11 @@ impl SystemTrayController {
             self.last_private_label.clear();
             self.last_private_label.push_str(private_label);
         }
+
+        if snapshot.manual_mode != self.last_manual_mode {
+            self.clear_custom_item.set_enabled(snapshot.manual_mode);
+            self.last_manual_mode = snapshot.manual_mode;
+        }
     }
 
     /// Drains pending tray menu and click events, routing actions strictly over channels.
@@ -303,6 +318,8 @@ impl SystemTrayController {
                 let _ = self.engine.send(EngineCommand::ToggleLock);
             } else if event.id == *self.toggle_private_item.id() {
                 let _ = self.engine.send(EngineCommand::TogglePrivateMode);
+            } else if event.id == *self.clear_custom_item.id() {
+                let _ = self.engine.send(EngineCommand::SetManualStatus(None));
             } else if event.id == self.reload_item_id {
                 let _ = self.engine.send(EngineCommand::ReloadConfig);
             } else if event.id == self.open_config_item_id {

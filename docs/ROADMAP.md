@@ -42,10 +42,10 @@ In `v0.2.1`, the *Python vs. Rust Decision Gate* defined standalone multi-machin
 ## 4. Active Roadmap (`v1.1`, `v1.2` & `R5`)
 
 ### Milestone `v1.1` — Privacy, Smart Detection & Richer Presence
-- [ ] **#16** — Privacy filtering (`exclude_processes` blacklist, per-app title hiding/masking, and Private Mode toggle in Dashboard & Tray)
-- [ ] **#17** — Persistent rotating local file logging (opt-in `tracing` file output + Open logs folder in Settings)
-- [ ] **#37** — Smart Detection: title-based rules (separate web apps in browsers), Windows UWP (`ApplicationFrameHost.exe`) resolution, and real Idle/AFK detection (`GetLastInputInfo`)
-- [ ] **#33** — Rich Presence enhancements: per-app `ActivityType`, `small_image`/`small_text`, validated `https://` buttons, and Manual/Custom Status mode
+- [x] **#16** — Privacy filtering (`exclude_processes` blacklist, per-app `hide_title` masking, and Private Mode toggle in Dashboard & Tray)
+- [x] **#17** — Persistent rotating local file logging (opt-in `tracing` file output in `logs/zenrpc.log` + **Open logs folder** in Settings)
+- [x] **#37** — Smart Detection: title-based rules (`title_rules` with per-rule timers), Windows UWP (`ApplicationFrameHost.exe`) child PID resolution, and real Idle/AFK detection (`GetLastInputInfo`)
+- [x] **#33** — Rich Presence enhancements: per-app `ActivityType`, `small_image`/`small_text`, validated `https://` buttons, and Manual/Custom Status mode
 
 ### Milestone `v1.2` — UX Polish, Localization & Distribution
 - [ ] **#34** — Mappings UX: pick from running/recently focused apps & Import/Export `custom_mappings` JSON (excluding `client_id`)

@@ -7,9 +7,11 @@ use tempfile::tempdir;
 
 use zenrpc::config::{
     AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
-    TitleRule,
+    PresenceActivityType, PresenceButton, TitleRule,
 };
-use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
+use zenrpc::gui::dashboard::{
+    elapsed_secs_from_start, format_elapsed_duration, validate_manual_status,
+};
 use zenrpc::gui::icons::{
     EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
     import_custom_icon_png, monogram_initials, resolve_icon_source, validate_png_dimensions,
@@ -416,6 +418,10 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "vscode",
         "Editing code",
         false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &base,
         &catalog,
     )
@@ -435,6 +441,10 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "vscode",
         "Shipping Rust",
         false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &base,
         &catalog,
     )
@@ -449,6 +459,10 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "vscode",
         "Shipping Rust",
         false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &custom_cfg,
         &catalog,
     )
@@ -469,6 +483,10 @@ fn mapping_hide_title_toggles_custom_override_and_reverts_cleanly() {
         "vscode",
         "Editing code",
         true,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &base,
         &catalog,
     )
@@ -483,6 +501,10 @@ fn mapping_hide_title_toggles_custom_override_and_reverts_cleanly() {
         "vscode",
         "Editing code",
         false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &hidden_cfg,
         &catalog,
     )
@@ -643,6 +665,135 @@ fn apply_title_rule_edit_validates_required_fields_and_icon_key() {
 
     let removed = remove_title_rule(0, &updated);
     assert!(removed.title_rules.is_empty());
+}
+
+#[test]
+fn apply_mapping_edit_persists_rich_presence_fields_and_rejects_invalid_buttons() {
+    let catalog = MappingCatalog::new(&BTreeMap::new());
+    let base = AppConfig::default();
+
+    // Rejects non-https button URL cleanly.
+    let bad_url = apply_mapping_edit(
+        None,
+        "vlc.exe",
+        "VLC",
+        "vlc",
+        "Watching movie",
+        false,
+        PresenceActivityType::Watching,
+        "zen",
+        "Relaxing",
+        &[PresenceButton {
+            label: "Stream".to_string(),
+            url: "http://example.com".to_string(),
+        }],
+        &base,
+        &catalog,
+    );
+    assert!(bad_url.is_err());
+
+    // Rejects hostile small_image key cleanly.
+    let bad_small = apply_mapping_edit(
+        None,
+        "vlc.exe",
+        "VLC",
+        "vlc",
+        "Watching movie",
+        false,
+        PresenceActivityType::Watching,
+        "../evil",
+        "",
+        &[],
+        &base,
+        &catalog,
+    );
+    assert!(bad_small.is_err());
+
+    // Accepts valid Watching activity type, small icon, and validated HTTPS button.
+    let (rich_cfg, _, reverted) = apply_mapping_edit(
+        None,
+        "vlc.exe",
+        "VLC",
+        "vlc",
+        "Watching movie",
+        false,
+        PresenceActivityType::Watching,
+        "  zen  ",
+        "  Focus  ",
+        &[PresenceButton {
+            label: "  Docs  ".to_string(),
+            url: "  https://github.com/ViolaPeracia/ZenRPC ".to_string(),
+        }],
+        &base,
+        &catalog,
+    )
+    .expect("valid rich presence fields should succeed");
+    assert!(!reverted);
+    let saved = &rich_cfg.custom_mappings["vlc.exe"];
+    assert_eq!(saved.activity_type, PresenceActivityType::Watching);
+    assert_eq!(saved.small_image, "zen");
+    assert_eq!(saved.small_text, "Focus");
+    assert_eq!(
+        saved.buttons,
+        vec![PresenceButton {
+            label: "Docs".to_string(),
+            url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn validate_manual_status_trims_and_validates_inputs() {
+    assert!(
+        validate_manual_status("  ", "  ", "", "", PresenceActivityType::Playing, &[]).is_err(),
+        "empty title and detail must fail"
+    );
+    assert!(
+        validate_manual_status(
+            "Focus",
+            "Deep work",
+            "",
+            "../bad",
+            PresenceActivityType::Playing,
+            &[]
+        )
+        .is_err(),
+        "traversal icon key must fail"
+    );
+    assert!(
+        validate_manual_status(
+            "Focus",
+            "Deep work",
+            "",
+            "zen",
+            PresenceActivityType::Listening,
+            &[PresenceButton {
+                label: "Open".to_string(),
+                url: "javascript:alert(1)".to_string(),
+            }]
+        )
+        .is_err(),
+        "non-https button URL must fail"
+    );
+
+    let valid = validate_manual_status(
+        "  Study Session  ",
+        "  Reading Rustonomicon  ",
+        "  Chapter 3  ",
+        "  books  ",
+        PresenceActivityType::Watching,
+        &[PresenceButton {
+            label: "  Repo  ".to_string(),
+            url: " https://github.com/ViolaPeracia/ZenRPC ".to_string(),
+        }],
+    )
+    .expect("valid manual status must succeed");
+    assert_eq!(valid.name, "Study Session");
+    assert_eq!(valid.detail, "Reading Rustonomicon");
+    assert_eq!(valid.state.as_deref(), Some("Chapter 3"));
+    assert_eq!(valid.icon_key.as_deref(), Some("books"));
+    assert_eq!(valid.activity_type, PresenceActivityType::Watching);
+    assert_eq!(valid.buttons.len(), 1);
 }
 
 #[test]
