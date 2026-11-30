@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -8,11 +9,14 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use crossbeam_channel::{Sender, unbounded};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
-use zenrpc::config::{AppConfig, load_config, resolve_config_path};
+use zenrpc::config::{AppConfig, load_config, logs_dir_for_config, resolve_config_path};
 use zenrpc::detector::default_detector;
 use zenrpc::engine::{EngineCommand, UpdateCallback, spawn_engine};
 use zenrpc::gui::{GuiLaunchOptions, RepaintSlot};
+use zenrpc::logging::{DEFAULT_LOG_BACKUP_COUNT, DEFAULT_LOG_MAX_BYTES, RotatingFileWriter};
 use zenrpc::platform::{
     CliArgs, LaunchMode, SingleInstanceGuard, SingleInstanceStatus, attach_parent_console,
     canonicalize_config_path, current_exe_dir,
@@ -29,14 +33,48 @@ static CTRL_SHUTDOWN_TARGETS: OnceLock<Mutex<Option<CtrlShutdownTargets>>> = Onc
 static CTRL_SHUTDOWN_SENT: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_COMPLETE: AtomicBool = AtomicBool::new(false);
 
-fn init_logging() {
+fn init_logging(log_to_file: bool, logs_dir: &Path) {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("zenrpc=info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let console_layer = tracing_subscriber::fmt::layer()
         .compact()
-        .with_target(false)
+        .with_target(false);
+
+    let (file_writer, file_open_err) = if log_to_file {
+        match RotatingFileWriter::open(
+            logs_dir,
+            "zenrpc.log",
+            DEFAULT_LOG_MAX_BYTES,
+            DEFAULT_LOG_BACKUP_COUNT,
+        ) {
+            Ok(writer) => (Some(writer), None),
+            Err(err) => (None, Some(err)),
+        }
+    } else {
+        (None, None)
+    };
+
+    let file_layer = file_writer.map(|writer| {
+        tracing_subscriber::fmt::layer()
+            .compact()
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(writer)
+    });
+
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(console_layer)
+        .with(file_layer)
         .try_init();
+
+    if let Some(err) = file_open_err {
+        tracing::warn!(
+            dir = %logs_dir.display(),
+            error = %err,
+            "failed to open rotating log file; continuing with console logging only"
+        );
+    }
 }
 
 fn trigger_console_shutdown() {
@@ -137,29 +175,27 @@ fn main() -> ExitCode {
 
     let cli = CliArgs::parse();
     let mode = cli.mode();
-    init_logging();
 
     let exe_dir = current_exe_dir();
     let custom_config_override = cli.config.as_deref().map(canonicalize_config_path);
     let config_path = resolve_config_path(custom_config_override.as_deref(), &exe_dir);
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        ?mode,
-        config = %config_path.display(),
-        "starting ZenRPC"
-    );
 
-    let (cfg, startup_config_error) = match load_config(&config_path) {
-        Ok(cfg) => (cfg, None),
+    let (cfg, raw_config_error, startup_config_error) = match load_config(&config_path) {
+        Ok(cfg) => (cfg, None, None),
         Err(err) => {
-            tracing::error!(
-                path = %config_path.display(),
-                error = %err,
-                "failed to load configuration"
-            );
+            let err_str = err.to_string();
             match mode {
                 LaunchMode::Headless | LaunchMode::Tray => {
-                    eprintln!("Error loading config '{}': {err}", config_path.display());
+                    init_logging(false, &logs_dir_for_config(&config_path));
+                    tracing::error!(
+                        path = %config_path.display(),
+                        error = %err_str,
+                        "failed to load configuration"
+                    );
+                    eprintln!(
+                        "Error loading config '{}': {err_str}",
+                        config_path.display()
+                    );
                     return ExitCode::FAILURE;
                 }
                 LaunchMode::Gui | LaunchMode::Minimized => {
@@ -167,8 +203,9 @@ fn main() -> ExitCode {
                     // memory and surface the exact error in the GUI immediately.
                     (
                         AppConfig::default(),
+                        Some(err_str.clone()),
                         Some(format!(
-                            "Could not load '{}': {err}. Using defaults without overwriting the file.",
+                            "Could not load '{}': {err_str}. Using defaults without overwriting the file.",
                             config_path.display()
                         )),
                     )
@@ -176,6 +213,23 @@ fn main() -> ExitCode {
             }
         }
     };
+
+    let logs_dir = logs_dir_for_config(&config_path);
+    init_logging(cfg.log_to_file, &logs_dir);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        ?mode,
+        config = %config_path.display(),
+        log_to_file = cfg.log_to_file,
+        "starting ZenRPC"
+    );
+    if let Some(err_str) = raw_config_error {
+        tracing::error!(
+            path = %config_path.display(),
+            error = %err_str,
+            "failed to load configuration"
+        );
+    }
 
     let (ui_tx, ui_rx) = unbounded::<UiCommand>();
     let repaint_slot: RepaintSlot = Arc::new(Mutex::new(None));
