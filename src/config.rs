@@ -45,6 +45,23 @@ pub struct AppMapping {
     pub hide_title: bool,
 }
 
+/// Title-based override rule matching `(process, title_contains)` before process mappings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TitleRule {
+    #[serde(default)]
+    pub process: String,
+    #[serde(default)]
+    pub title_contains: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_title: bool,
+}
+
 /// Persistent user configuration (`config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -71,6 +88,8 @@ pub struct AppConfig {
     pub private_status_text: String,
     #[serde(default, deserialize_with = "deserialize_exclude_processes")]
     pub exclude_processes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub title_rules: Vec<TitleRule>,
     #[serde(default, deserialize_with = "deserialize_custom_mappings")]
     pub custom_mappings: BTreeMap<String, AppMapping>,
 }
@@ -191,6 +210,7 @@ impl Default for AppConfig {
             log_to_file: false,
             private_status_text: default_private_status_text(),
             exclude_processes: Vec::new(),
+            title_rules: Vec::new(),
             custom_mappings: BTreeMap::new(),
         }
     }
@@ -224,6 +244,24 @@ impl AppConfig {
                 .map(str::to_string)
                 .unwrap_or_else(default_private_status_text);
         self.exclude_processes = normalize_process_list(&self.exclude_processes);
+        self.title_rules = self
+            .title_rules
+            .into_iter()
+            .filter_map(|mut rule| {
+                let proc_trimmed = rule.process.trim();
+                rule.process = if proc_trimmed == "*" {
+                    "*".to_string()
+                } else {
+                    normalize_lookup_key(proc_trimmed)
+                };
+                rule.title_contains = rule.title_contains.trim().to_string();
+                if rule.process.is_empty() || rule.title_contains.is_empty() {
+                    None
+                } else {
+                    Some(rule)
+                }
+            })
+            .collect();
         self
     }
 

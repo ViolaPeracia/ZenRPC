@@ -3,7 +3,7 @@ use std::path::Path;
 
 use image::GenericImageView;
 use zenrpc::DEFAULT_MAPPINGS_JSON;
-use zenrpc::config::AppMapping;
+use zenrpc::config::{AppMapping, TitleRule};
 use zenrpc::mappings::{MappingCatalog, ResolvedApp, sanitize_icon_key};
 
 #[test]
@@ -258,4 +258,49 @@ fn per_app_hide_title_propagates_and_differentiates_builtin_override() {
     let default_code = catalog.resolve("Code.exe");
     assert!(!default_code.is_custom);
     assert!(!default_code.hide_title);
+}
+
+#[test]
+fn title_rule_matches_case_insensitively_before_process_mapping() {
+    let rules = vec![
+        TitleRule {
+            process: "chrome.exe".to_string(),
+            title_contains: "youtube".to_string(),
+            name: "YouTube".to_string(),
+            icon: "youtube".to_string(),
+            detail: "Watching video".to_string(),
+            hide_title: false,
+        },
+        TitleRule {
+            process: "*".to_string(),
+            title_contains: "pull request".to_string(),
+            name: "Code Review".to_string(),
+            icon: "github".to_string(),
+            detail: "Reviewing PR".to_string(),
+            hide_title: true,
+        },
+    ];
+    let catalog = MappingCatalog::with_title_rules(&BTreeMap::new(), &rules);
+
+    let (yt, yt_idx) = catalog.resolve_with_title("CHROME.EXE", "Lo-fi Hip Hop - YouTube");
+    assert_eq!(yt_idx, Some(0));
+    assert_eq!(yt.name, "YouTube");
+    assert_eq!(yt.detail, "Watching video");
+    assert_eq!(yt.icon.as_deref(), Some("youtube"));
+    assert!(yt.is_custom);
+    assert!(!yt.hide_title);
+
+    // Non-matching Chrome title falls back to built-in Google Chrome mapping.
+    let (chrome, chrome_idx) = catalog.resolve_with_title("chrome.exe", "Rust Docs");
+    assert_eq!(chrome_idx, None);
+    assert_eq!(chrome.name, "Google Chrome");
+    assert!(!chrome.is_custom);
+
+    // Wildcard process "*" matches any executable.
+    let (pr, pr_idx) = catalog.resolve_with_title("firefox.exe", "ZenRPC Pull Request #42");
+    assert_eq!(pr_idx, Some(1));
+    assert_eq!(pr.name, "Code Review");
+    assert_eq!(pr.detail, "Reviewing PR");
+    assert!(pr.is_custom);
+    assert!(pr.hide_title);
 }

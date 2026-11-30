@@ -9,7 +9,7 @@ use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 
 use crate::config::{AppConfig, load_config};
 use crate::detector::WindowDetector;
-use crate::mappings::{MappingCatalog, ResolvedApp};
+use crate::mappings::{MappingCatalog, ResolvedApp, normalize_lookup_key};
 use crate::rpc::{ActivityPayload, DISCORD_MAX_FIELD_BYTES, RpcClient, sanitize_discord_field};
 
 /// High-level connection and runtime status reported by the presence engine.
@@ -64,6 +64,7 @@ pub struct EngineHandle {
 
 impl EngineHandle {
     /// Sends a command to the engine actor.
+    #[allow(clippy::result_large_err)]
     pub fn send(
         &self,
         cmd: EngineCommand,
@@ -106,6 +107,7 @@ fn unix_now() -> i64 {
 struct TrackedApp {
     process_name: String,
     title: String,
+    matched_rule_idx: Option<usize>,
     start_unix: i64,
 }
 
@@ -170,7 +172,8 @@ impl PresenceEngine {
         shared_snapshot: Arc<RwLock<EngineSnapshot>>,
     ) -> Self {
         let config = config.normalized();
-        let catalog = MappingCatalog::new(&config.custom_mappings);
+        let catalog =
+            MappingCatalog::with_title_rules(&config.custom_mappings, &config.title_rules);
         let initial = EngineSnapshot {
             rpc_enabled: true,
             ..EngineSnapshot::default()
@@ -355,7 +358,10 @@ impl PresenceEngine {
         let client_id_changed = self.config.client_id != new_cfg.client_id;
 
         self.config = new_cfg;
-        self.catalog = MappingCatalog::new(&self.config.custom_mappings);
+        self.catalog = MappingCatalog::with_title_rules(
+            &self.config.custom_mappings,
+            &self.config.title_rules,
+        );
         self.config_version = self.config_version.saturating_add(1);
         self.last_error = None;
         self.last_sent_payload = None;
@@ -400,15 +406,23 @@ impl PresenceEngine {
             Some(win)
                 if win.pid != self_pid && !self.config.is_process_excluded(&win.process_name) =>
             {
+                let (_, next_rule_idx) = self
+                    .catalog
+                    .resolve_with_title(&win.process_name, &win.title);
+                let next_norm = normalize_lookup_key(&win.process_name);
                 let start_unix = self
                     .current_app
                     .as_ref()
-                    .filter(|cur| cur.process_name.eq_ignore_ascii_case(&win.process_name))
+                    .filter(|cur| {
+                        normalize_lookup_key(&cur.process_name) == next_norm
+                            && cur.matched_rule_idx == next_rule_idx
+                    })
                     .map(|cur| cur.start_unix)
                     .unwrap_or(now_unix);
                 let tracked = TrackedApp {
                     process_name: win.process_name,
                     title: win.title,
+                    matched_rule_idx: next_rule_idx,
                     start_unix,
                 };
                 self.last_non_self = Some(tracked.clone());
@@ -450,15 +464,23 @@ impl PresenceEngine {
                 None
             }
             Some(win) => {
+                let (_, next_rule_idx) = self
+                    .catalog
+                    .resolve_with_title(&win.process_name, &win.title);
+                let next_norm = normalize_lookup_key(&win.process_name);
                 let start_unix = self
                     .current_app
                     .as_ref()
-                    .filter(|cur| cur.process_name.eq_ignore_ascii_case(&win.process_name))
+                    .filter(|cur| {
+                        normalize_lookup_key(&cur.process_name) == next_norm
+                            && cur.matched_rule_idx == next_rule_idx
+                    })
                     .map(|cur| cur.start_unix)
                     .unwrap_or(now_unix);
                 let tracked = TrackedApp {
                     process_name: win.process_name,
                     title: win.title,
+                    matched_rule_idx: next_rule_idx,
                     start_unix,
                 };
                 self.last_non_self = Some(tracked.clone());
@@ -477,7 +499,9 @@ impl PresenceEngine {
     fn update_display_state(&mut self, target: Option<TrackedApp>) {
         match target {
             Some(app) => {
-                let resolved = self.catalog.resolve(&app.process_name);
+                let (resolved, _) = self
+                    .catalog
+                    .resolve_with_title(&app.process_name, &app.title);
                 self.current_app = Some(app);
                 self.current_resolved = Some(resolved);
             }

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use zenrpc::config::{AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, PLACEHOLDER_CLIENT_ID};
+use zenrpc::config::{
+    AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, PLACEHOLDER_CLIENT_ID, TitleRule,
+};
 use zenrpc::detector::{ActiveWindow, WindowDetector};
 use zenrpc::engine::{
     ConnectionStatus, EngineCommand, LOCAL_POLL_INTERVAL_SECS, PresenceEngine, spawn_engine,
@@ -1304,4 +1306,105 @@ fn private_mode_toggled_while_paused_applies_on_resume() {
     assert_eq!(payload.details, "In a meeting");
     assert_eq!(payload.state, None);
     assert_eq!(payload.large_image, None);
+}
+
+#[test]
+fn title_rule_transition_inside_same_browser_resets_session_timer_while_unmatched_tabs_keep_timer()
+{
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 8001,
+        process_name: "chrome.exe".to_string(),
+        title: "YouTube - Song".to_string(),
+    }));
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.title_rules = vec![
+        TitleRule {
+            process: "chrome.exe".to_string(),
+            title_contains: "youtube".to_string(),
+            name: "YouTube".to_string(),
+            icon: "youtube".to_string(),
+            detail: "Watching video".to_string(),
+            hide_title: false,
+        },
+        TitleRule {
+            process: "chrome.exe".to_string(),
+            title_contains: "github".to_string(),
+            name: "GitHub".to_string(),
+            icon: "github".to_string(),
+            detail: "Reviewing code".to_string(),
+            hide_title: false,
+        },
+    ];
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // 1. First title rule matches YouTube at t = 1000.
+    engine.tick_at(1_000);
+    let snap1 = engine.snapshot();
+    assert_eq!(snap1.app_name.as_deref(), Some("YouTube"));
+    assert_eq!(snap1.detail.as_deref(), Some("Watching video"));
+    assert_eq!(snap1.session_start_unix, Some(1_000));
+    {
+        let s = rpc_state.lock().expect("lock");
+        let last = s.activities.last().expect("youtube activity");
+        assert_eq!(last.details, "Watching video");
+        assert_eq!(last.start_timestamp, 1_000);
+    }
+
+    // 2. Switching to a second title rule (GitHub) inside Chrome resets start_timestamp to 1020.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 8001,
+        process_name: "chrome.exe".to_string(),
+        title: "GitHub - ZenRPC".to_string(),
+    });
+    engine.tick_at(1_020);
+    let snap2 = engine.snapshot();
+    assert_eq!(snap2.app_name.as_deref(), Some("GitHub"));
+    assert_eq!(snap2.detail.as_deref(), Some("Reviewing code"));
+    assert_eq!(snap2.session_start_unix, Some(1_020));
+    {
+        let s = rpc_state.lock().expect("lock");
+        let last = s.activities.last().expect("github activity");
+        assert_eq!(last.details, "Reviewing code");
+        assert_eq!(last.start_timestamp, 1_020);
+    }
+
+    // 3. Switching to an unmatched Chrome tab resets start_timestamp to 1040.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 8001,
+        process_name: "chrome.exe".to_string(),
+        title: "Docs Page 1".to_string(),
+    });
+    engine.tick_at(1_040);
+    let snap3 = engine.snapshot();
+    assert_eq!(snap3.app_name.as_deref(), Some("Google Chrome"));
+    assert_eq!(snap3.session_start_unix, Some(1_040));
+
+    // 4. Switching to another unmatched Chrome tab keeps continuous start_timestamp == 1040.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 8001,
+        process_name: "chrome.exe".to_string(),
+        title: "Docs Page 2".to_string(),
+    });
+    engine.tick_at(1_060);
+    let snap4 = engine.snapshot();
+    assert_eq!(snap4.app_name.as_deref(), Some("Google Chrome"));
+    assert_eq!(snap4.session_start_unix, Some(1_040));
+    assert_eq!(
+        rpc_state
+            .lock()
+            .expect("lock")
+            .activities
+            .last()
+            .map(|a| a.start_timestamp),
+        Some(1_040)
+    );
 }

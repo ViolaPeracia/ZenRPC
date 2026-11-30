@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use crate::DEFAULT_MAPPINGS_JSON;
-use crate::config::AppMapping;
+use crate::config::{AppMapping, TitleRule};
 
 static BUILTIN_DEFAULTS: OnceLock<BTreeMap<String, AppMapping>> = OnceLock::new();
 
@@ -18,6 +18,13 @@ pub struct ResolvedApp {
     pub hide_title: bool,
 }
 
+#[derive(Debug, Clone)]
+struct NormalizedTitleRule {
+    process: String,
+    title_contains_lower: String,
+    mapping: AppMapping,
+}
+
 /// Catalog combining embedded built-in mappings with user overrides.
 #[derive(Debug, Clone, Default)]
 pub struct MappingCatalog {
@@ -27,6 +34,7 @@ pub struct MappingCatalog {
     user_overrides: BTreeMap<String, AppMapping>,
     user_lower: HashMap<String, AppMapping>,
     user_norm: HashMap<String, AppMapping>,
+    title_rules: Vec<NormalizedTitleRule>,
 }
 
 fn load_builtin_defaults() -> &'static BTreeMap<String, AppMapping> {
@@ -96,6 +104,14 @@ impl MappingCatalog {
     /// Legacy `v0.2.1` entries identical to a built-in default are excluded from
     /// [`MappingCatalog::effective_user_overrides`] so they remain classified as defaults.
     pub fn new(user_mappings: &BTreeMap<String, AppMapping>) -> Self {
+        Self::with_title_rules(user_mappings, &[])
+    }
+
+    /// Builds a catalog merging embedded defaults, user process overrides, and title rules.
+    pub fn with_title_rules(
+        user_mappings: &BTreeMap<String, AppMapping>,
+        title_rules: &[TitleRule],
+    ) -> Self {
         let defaults = load_builtin_defaults().clone();
 
         let mut defaults_lower = HashMap::with_capacity(defaults.len());
@@ -137,6 +153,32 @@ impl MappingCatalog {
             }
         }
 
+        let normalized_rules = title_rules
+            .iter()
+            .filter_map(|rule| {
+                let proc_trimmed = rule.process.trim();
+                let process = if proc_trimmed == "*" {
+                    "*".to_string()
+                } else {
+                    normalize_lookup_key(proc_trimmed)
+                };
+                let title_contains_lower = rule.title_contains.trim().to_lowercase();
+                if process.is_empty() || title_contains_lower.is_empty() {
+                    return None;
+                }
+                Some(NormalizedTitleRule {
+                    process,
+                    title_contains_lower,
+                    mapping: AppMapping {
+                        name: rule.name.clone(),
+                        icon: rule.icon.clone(),
+                        detail: rule.detail.clone(),
+                        hide_title: rule.hide_title,
+                    },
+                })
+            })
+            .collect();
+
         Self {
             defaults,
             defaults_lower,
@@ -144,7 +186,27 @@ impl MappingCatalog {
             user_overrides,
             user_lower,
             user_norm,
+            title_rules: normalized_rules,
         }
+    }
+
+    /// Resolves `(proc_name, title)`, checking user `title_rules` first and falling back to
+    /// [`MappingCatalog::resolve`]. Returns the resolved metadata and the matched rule index.
+    pub fn resolve_with_title(&self, proc_name: &str, title: &str) -> (ResolvedApp, Option<usize>) {
+        if !self.title_rules.is_empty() {
+            let norm = normalize_lookup_key(proc_name);
+            let title_lower = title.to_lowercase();
+            let clean = clean_process_name(proc_name);
+            for (idx, rule) in self.title_rules.iter().enumerate() {
+                let proc_matches =
+                    rule.process == "*" || (!norm.is_empty() && rule.process == norm);
+                if proc_matches && title_lower.contains(&rule.title_contains_lower) {
+                    return (build_resolved(&rule.mapping, &clean, true), Some(idx));
+                }
+            }
+        }
+
+        (self.resolve(proc_name), None)
     }
 
     /// Resolves a foreground process executable name into display metadata.
