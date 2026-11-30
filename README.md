@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/License-GPL%20v3-blue" alt="GPL-3.0-only">
 </p>
 
-> **Migration Status (`v1-rust`):** ZenRPC has migrated from Python `v0.2.1` to a standalone native Rust binary (`v1.0.0-rust`, Windows x64 first). The archived Python version remains available on branch `legacy/python` and tag `v0.2.1-python`.
+> **Current Release (`v1.0.0-rust` on `main`):** ZenRPC is now a standalone native Rust binary for Windows x64 (Linux support follows in `R5`). The archived Python `v0.2.1` version remains preserved on branch `legacy/python` and tag `v0.2.1-python`.
 
 ---
 
@@ -43,7 +43,7 @@ Discord only renders Rich Presence images uploaded under your own Application ID
 
 ### 3. Run ZenRPC
 
-- **Prebuilt release (when `v1.0.0-rust` ships):** Download `zenrpc.exe` from GitHub Releases and double-click it. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
+- **Prebuilt release (`v1.0.0-rust`):** Download `zenrpc.exe` from [GitHub Releases](https://github.com/ViolaPeracia/ZenRPC/releases/latest) and double-click it. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
 - **Build from source:**
   ```powershell
   cargo build --release
@@ -124,7 +124,7 @@ Example minimal `config.json`:
 - **[AGENTS.md](AGENTS.md):** Engineering constraints, module map, UI guardrails, and verification gates.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):** Actor concurrency model, decoupled polling, config/Registry safety, and 3-tier icon pipeline.
 - **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md):** Local Rust toolchain setup, offline tests (`70` passing), logo/icon resources, and adding built-in apps.
-- **[docs/ROADMAP.md](docs/ROADMAP.md):** Rust migration milestones (`R0`–`R5`, including the follow-up Linux port).
+- **[docs/ROADMAP.md](docs/ROADMAP.md):** Completed `v1.0.0-rust` milestones (`R0`–`R4`) and active roadmap (`v1.1`, `v1.2`, and the `R5` Linux port).
 
 ---
 

@@ -1,6 +1,6 @@
 # ZenRPC Architecture (`v1.0.0-rust`)
 
-This document describes the architecture of the native Rust implementation on branch `v1-rust`.
+This document describes the architecture of the native Rust implementation on branch `main` (`v1.0.0-rust`).
 
 ---
 

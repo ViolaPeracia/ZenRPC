@@ -7,7 +7,7 @@ This is the single canonical handbook for AI coding agents and contributors work
 ZenRPC is a standalone native Rust desktop utility that detects the active foreground window and broadcasts it to Discord Rich Presence.
 
 - **Current target (`v1.0.0-rust`):** Windows x64 first (single self-contained `zenrpc.exe`). Linux support is structured behind platform traits for Milestone `R5`.
-- **Active branch:** `v1-rust` (`main` stays on Python `v0.2.1` until `R4`; Python `v0.2.1` is backed up on `legacy/python` and tag `v0.2.1-python`).
+- **Active branch:** `main` (`v1.0.0-rust` shipped via PR `#32`; create feature branches off `main`. Python `v0.2.1` is archived on `legacy/python` and tag `v0.2.1-python`).
 - **Hard boundaries:**
   - Single standalone binary — no Python runtime, no Electron/Tauri/WebView, no Qt, no databases, no cloud sync, no telemetry, no plugin system.
   - Zero runtime external binaries (no `xdotool`, no `psutil`).
@@ -98,12 +98,12 @@ Load the matching skill before starting work on each milestone/issue:
 
 | Area / Milestone | Skills |
 | :--- | :--- |
-| Repo setup, CI, PR review (`R0`, `R4`) | `systems-polyglot-engineering [skill]`, `github-pr-ci-audit [skill]`, `verification-before-completion [skill]` |
+| Repo setup, CI, PR review, releases (`R0`, `R4`, `v1.2`) | `systems-polyglot-engineering [skill]`, `github-pr-ci-audit [skill]`, `verification-before-completion [skill]` |
 | Docs & README (`R0.2`) | `doc-coauthoring [skill]`, `beautify-github-readme [skill]`, `deslop [skill]` |
-| Core config, mappings, engine (`R1`) | `test-driven-development [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
-| Win32 / Linux detectors & tray (`R2`, `R3.1`, `R5`) | `systems-polyglot-engineering [skill]`, `test-driven-development [skill]`, `security-and-hardening [skill]` |
-| Native `egui` GUI (`R3.2`) | `frontend-design [skill]`, `ui-ux-pro-max [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
-| Final review & branch cutover (`R4.1`) | `code-review-and-quality [skill]`, `verification-before-completion [skill]`, `finishing-a-development-branch [skill]` |
+| Core config, mappings, engine, privacy & RPC (`R1`, `v1.1`) | `test-driven-development [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| Win32 / Linux detectors, UWP, hotkeys & tray (`R2`, `R3.1`, `R5`, `v1.1`, `v1.2`) | `systems-polyglot-engineering [skill]`, `test-driven-development [skill]`, `security-and-hardening [skill]` |
+| Native `egui` GUI & localization (`R3.2`, `v1.1`, `v1.2`) | `frontend-design [skill]`, `ui-ux-pro-max [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| Final review & branch cutover (`R4.1`, releases) | `code-review-and-quality [skill]`, `verification-before-completion [skill]`, `finishing-a-development-branch [skill]` |
 
 ## 7. Adding a Built-In Application Mapping
 

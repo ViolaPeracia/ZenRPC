@@ -42,9 +42,9 @@ cargo build --release
 
 ## 3. Branching & Release Workflow
 
-- `main`: Stable released baseline (currently Python `v0.2.1` until `R4` cutover).
+- `main`: Active Rust stable baseline (`v1.0.0-rust`, merged from `v1-rust` via PR `#32`). Branch new features and fixes from `main`.
 - `legacy/python` (and tag `v0.2.1-python`): Archived read-only backup of the Python implementation.
-- `v1-rust`: Active Rust migration branch (`R0`–`R4`). Merged into `main` and tagged `v1.0.0-rust` once PR `#32` is approved.
+- `v1-rust`: Historical Rust migration branch (`R0`–`R4`), merged into `main` and tagged `v1.0.0-rust`.
 
 ---
 
