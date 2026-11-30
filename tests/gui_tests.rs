@@ -663,7 +663,35 @@ fn apply_title_rule_edit_validates_required_fields_and_icon_key() {
     assert_eq!(updated.title_rules[0].process, "*");
     assert_eq!(updated.title_rules[0].title_contains, "GitHub");
 
-    let removed = remove_title_rule(0, &updated);
+    // Editing an existing TitleRule preserves its rich presence fields.
+    let mut rich_cfg = updated.clone();
+    rich_cfg.title_rules[0].activity_type = PresenceActivityType::Watching;
+    rich_cfg.title_rules[0].small_image = "zen".to_string();
+    rich_cfg.title_rules[0].small_text = "Focus".to_string();
+    rich_cfg.title_rules[0].buttons = vec![PresenceButton {
+        label: "Repo".to_string(),
+        url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+    }];
+    let preserved = apply_title_rule_edit(
+        Some(0),
+        "*",
+        "GitHub",
+        "GitHub",
+        "github",
+        "Reviewing PRs",
+        false,
+        &rich_cfg,
+    )
+    .expect("editing rich title rule should preserve extra fields");
+    assert_eq!(
+        preserved.title_rules[0].activity_type,
+        PresenceActivityType::Watching
+    );
+    assert_eq!(preserved.title_rules[0].small_image, "zen");
+    assert_eq!(preserved.title_rules[0].small_text, "Focus");
+    assert_eq!(preserved.title_rules[0].buttons.len(), 1);
+
+    let removed = remove_title_rule(0, &preserved);
     assert!(removed.title_rules.is_empty());
 }
 

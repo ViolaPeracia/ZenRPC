@@ -324,8 +324,8 @@ impl MappingsState {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
 
-            let filter_and_cta_width = 450.0;
-            let search_width = (ui.available_width() - filter_and_cta_width).max(160.0);
+            let filter_and_cta_width = 480.0;
+            let search_width = (ui.available_width() - filter_and_cta_width).max(140.0);
 
             let search_resp = ui.add(
                 TextEdit::singleline(&mut self.search_input)
@@ -1669,6 +1669,11 @@ pub fn apply_title_rule_edit(
         })?
     };
 
+    let preserved = edit_index
+        .and_then(|idx| config.title_rules.get(idx))
+        .cloned()
+        .unwrap_or_default();
+
     let rule = TitleRule {
         process: normalized_proc,
         title_contains: trimmed_contains.to_string(),
@@ -1676,7 +1681,7 @@ pub fn apply_title_rule_edit(
         icon,
         detail: detail.trim().to_string(),
         hide_title,
-        ..TitleRule::default()
+        ..preserved
     };
 
     let mut next_cfg = config.clone();

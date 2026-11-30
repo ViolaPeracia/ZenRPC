@@ -520,18 +520,16 @@ pub fn show(
 
     ui.add_space(theme::SPACE_LG);
 
-    // Calm single-row action bar: neutral secondary controls, Blurple only when resuming paused RPC,
-    // Coral Red only for Unlock.
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-
+    // Calm action bar: neutral secondary controls, Blurple only when resuming paused RPC,
+    // Coral Red only for Unlock. Wraps cleanly below 680px inner width so 700x480 never collides.
+    let render_primary_actions = |ui: &mut Ui, action: &mut Option<DashboardAction>| {
         let rpc_clicked = if snapshot.rpc_enabled {
             theme::secondary_button(ui, "Pause RPC").clicked()
         } else {
             theme::primary_button(ui, "Resume RPC").clicked()
         };
         if rpc_clicked {
-            action = Some(DashboardAction::ToggleRpc);
+            *action = Some(DashboardAction::ToggleRpc);
         }
 
         let can_toggle_lock =
@@ -546,7 +544,7 @@ pub fn show(
             })
             .inner;
         if lock_response.clicked() {
-            action = Some(DashboardAction::ToggleLock);
+            *action = Some(DashboardAction::ToggleLock);
         }
 
         let private_label = if snapshot.private_mode {
@@ -555,23 +553,38 @@ pub fn show(
             "Private mode"
         };
         if theme::secondary_button(ui, private_label).clicked() {
-            action = Some(DashboardAction::TogglePrivateMode);
+            *action = Some(DashboardAction::TogglePrivateMode);
         }
 
         if theme::secondary_button(ui, "Custom status").clicked() {
-            action = Some(DashboardAction::OpenCustomStatus);
+            *action = Some(DashboardAction::OpenCustomStatus);
         }
 
         if theme::secondary_button(ui, "Reload config").clicked() {
-            action = Some(DashboardAction::ReloadConfig);
+            *action = Some(DashboardAction::ReloadConfig);
         }
+    };
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    if ui.available_width() >= 680.0 {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+            render_primary_actions(ui, &mut action);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::secondary_button(ui, "Hide to tray").clicked() {
+                    action = Some(DashboardAction::HideToTray);
+                }
+            });
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(theme::SPACE_SM, theme::SPACE_SM);
+            render_primary_actions(ui, &mut action);
             if theme::secondary_button(ui, "Hide to tray").clicked() {
                 action = Some(DashboardAction::HideToTray);
             }
         });
-    });
+    }
 
     ui.add_space(theme::SPACE_MD);
 
