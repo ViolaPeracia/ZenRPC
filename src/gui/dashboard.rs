@@ -15,6 +15,7 @@ pub const DISCORD_DEVELOPER_PORTAL_URL: &str = "https://discord.com/developers/a
 pub enum DashboardAction {
     ToggleRpc,
     ToggleLock,
+    TogglePrivateMode,
     ReloadConfig,
     HideToTray,
     OpenSettings,
@@ -49,6 +50,7 @@ pub fn show(
     let mut action = None;
 
     let is_unconfigured = snapshot.rpc_enabled && snapshot.status == ConnectionStatus::Unconfigured;
+    let is_private_active = snapshot.private_mode && snapshot.rpc_enabled && !is_unconfigured;
 
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -95,12 +97,16 @@ pub fn show(
             });
         } else {
             ui.horizontal_top(|ui| {
-                let icon_fallback = snapshot
-                    .app_name
-                    .as_deref()
-                    .or(snapshot.current_process.as_deref())
-                    .unwrap_or("ZenRPC");
-                icons.paint_icon(ui, 72.0, 10, snapshot.icon_key.as_deref(), icon_fallback);
+                if is_private_active {
+                    icons.paint_app_logo(ui, 72.0, 10);
+                } else {
+                    let icon_fallback = snapshot
+                        .app_name
+                        .as_deref()
+                        .or(snapshot.current_process.as_deref())
+                        .unwrap_or("ZenRPC");
+                    icons.paint_icon(ui, 72.0, 10, snapshot.icon_key.as_deref(), icon_fallback);
+                }
 
                 ui.add_space(theme::SPACE_LG);
 
@@ -118,7 +124,7 @@ pub fn show(
                             .truncate(),
                         );
 
-                        if snapshot.locked {
+                        if snapshot.locked && !is_private_active {
                             ui.add_space(theme::SPACE_XS);
                             ui.label(
                                 RichText::new("Locked")
@@ -138,7 +144,16 @@ pub fn show(
                         .truncate(),
                     );
 
-                    if let Some(title) = snapshot
+                    if is_private_active {
+                        ui.add(
+                            Label::new(
+                                RichText::new("Active window details hidden.")
+                                    .font(theme::regular_font(12.5))
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .truncate(),
+                        );
+                    } else if let Some(title) = snapshot
                         .window_title
                         .as_deref()
                         .map(str::trim)
@@ -213,7 +228,8 @@ pub fn show(
             action = Some(DashboardAction::ToggleRpc);
         }
 
-        let can_toggle_lock = snapshot.locked || snapshot.current_process.is_some();
+        let can_toggle_lock =
+            !snapshot.private_mode && (snapshot.locked || snapshot.current_process.is_some());
         let lock_response = ui
             .add_enabled_ui(can_toggle_lock, |ui| {
                 if snapshot.locked {
@@ -225,6 +241,15 @@ pub fn show(
             .inner;
         if lock_response.clicked() {
             action = Some(DashboardAction::ToggleLock);
+        }
+
+        let private_label = if snapshot.private_mode {
+            "Exit private"
+        } else {
+            "Private mode"
+        };
+        if theme::secondary_button(ui, private_label).clicked() {
+            action = Some(DashboardAction::TogglePrivateMode);
         }
 
         if theme::secondary_button(ui, "Reload config").clicked() {
@@ -242,6 +267,7 @@ pub fn show(
 
     // Quiet metadata line for current process (never shares a row with long wrapped notes).
     if !is_unconfigured
+        && !is_private_active
         && let Some(proc_name) = snapshot
             .current_process
             .as_deref()
@@ -290,6 +316,9 @@ fn primary_card_heading(snapshot: &EngineSnapshot) -> &str {
     if snapshot.status == ConnectionStatus::Unconfigured {
         return "Discord Client ID required";
     }
+    if snapshot.private_mode {
+        return "Private mode";
+    }
     snapshot
         .app_name
         .as_deref()
@@ -304,6 +333,14 @@ fn primary_card_detail(snapshot: &EngineSnapshot) -> &str {
     }
     if snapshot.status == ConnectionStatus::Unconfigured {
         return "Open Settings and enter your Discord Application Client ID.";
+    }
+    if snapshot.private_mode {
+        return snapshot
+            .detail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::config::DEFAULT_PRIVATE_STATUS_TEXT);
     }
     snapshot
         .detail

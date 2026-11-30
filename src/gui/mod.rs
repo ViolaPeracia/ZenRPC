@@ -300,6 +300,15 @@ impl ZenRpcApp {
                             ui.add_space(theme::SPACE_XS);
                         }
 
+                        if snapshot.private_mode {
+                            ui.label(
+                                RichText::new("Private")
+                                    .font(theme::semibold_font(12.0))
+                                    .color(theme::STATUS_AMBER),
+                            );
+                            ui.add_space(theme::SPACE_XS);
+                        }
+
                         let (status_color, status_text) = status_indicator(snapshot.status);
                         ui.label(
                             RichText::new(status_text)
@@ -477,6 +486,10 @@ impl eframe::App for ZenRpcApp {
                             DashboardAction::ToggleLock => {
                                 self.dashboard_note = None;
                                 let _ = self.engine.send(EngineCommand::ToggleLock);
+                            }
+                            DashboardAction::TogglePrivateMode => {
+                                self.dashboard_note = None;
+                                let _ = self.engine.send(EngineCommand::TogglePrivateMode);
                             }
                             DashboardAction::ReloadConfig => {
                                 self.pending_manual_reload = true;

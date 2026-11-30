@@ -6,7 +6,8 @@ use zenrpc::platform::{
     restore_and_focus_window,
 };
 use zenrpc::tray::{
-    generate_tray_icon_rgba, lock_toggle_label, rpc_toggle_label, tray_tooltip_for_snapshot,
+    generate_tray_icon_rgba, lock_toggle_label, private_toggle_label, rpc_toggle_label,
+    tray_tooltip_for_snapshot,
 };
 
 #[test]
@@ -247,4 +248,17 @@ fn tray_tooltip_and_menu_labels_reflect_snapshot_state() {
     };
     assert_eq!(tray_tooltip_for_snapshot(&paused), "ZenRPC (Paused)");
     assert_eq!(rpc_toggle_label(&paused), "Resume RPC");
+
+    let private = EngineSnapshot {
+        status: ConnectionStatus::Connected,
+        rpc_enabled: true,
+        locked: true,
+        private_mode: true,
+        app_name: Some("Private Mode".to_string()),
+        ..EngineSnapshot::default()
+    };
+    assert_eq!(tray_tooltip_for_snapshot(&private), "ZenRPC [Private]");
+    assert_eq!(private_toggle_label(&private), "Disable Private Mode");
+    assert_eq!(lock_toggle_label(&private), "Unlock");
+    assert_eq!(private_toggle_label(&active), "Enable Private Mode");
 }
