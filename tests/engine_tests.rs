@@ -12,8 +12,8 @@ use zenrpc::config::{
 };
 use zenrpc::detector::{ActiveWindow, WindowDetector};
 use zenrpc::engine::{
-    ConnectionStatus, EngineCommand, LOCAL_POLL_INTERVAL_SECS, PresenceEngine, spawn_engine,
-    truncate_utf8,
+    ConnectionStatus, EngineCommand, LOCAL_POLL_INTERVAL_SECS, ManualStatus, PresenceEngine,
+    spawn_engine, truncate_utf8,
 };
 use zenrpc::rpc::{
     ActivityPayload, RpcClient, RpcError, friendly_ipc_error, sanitize_discord_field,
@@ -1565,4 +1565,151 @@ fn rich_presence_fields_propagate_from_mapping_to_activity_payload_and_cap_two_b
     );
     assert_eq!(payload.buttons[1].label, "Docs");
     assert_eq!(payload.buttons[1].url, "https://docs.rs");
+}
+
+#[test]
+fn manual_status_overrides_detector_and_idle_until_cleared() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot, idle_slot) = MockDetector::new_with_idle(
+        Some(ActiveWindow {
+            pid: 9201,
+            process_name: "Code.exe".to_string(),
+            title: "main.rs".to_string(),
+        }),
+        Some(0),
+    );
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.idle_timeout_secs = 60;
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(81_000);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+
+    // Set Manual Status -> overrides foreground detector and idle timeout.
+    engine.handle_command_at(
+        EngineCommand::SetManualStatus(Some(ManualStatus {
+            name: "Deep Focus".to_string(),
+            detail: "Designing v1.1".to_string(),
+            state: Some("No notifications".to_string()),
+            icon_key: Some("zen".to_string()),
+            activity_type: PresenceActivityType::Listening,
+            buttons: vec![PresenceButton {
+                label: "GitHub".to_string(),
+                url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+            }],
+        })),
+        81_010,
+    );
+
+    let snap = engine.snapshot();
+    assert!(snap.manual_mode);
+    assert_eq!(snap.activity_type, PresenceActivityType::Listening);
+    assert_eq!(snap.app_name.as_deref(), Some("Deep Focus"));
+    assert_eq!(snap.detail.as_deref(), Some("Designing v1.1"));
+    assert_eq!(snap.window_title.as_deref(), Some("No notifications"));
+    assert_eq!(snap.icon_key.as_deref(), Some("zen"));
+    assert_eq!(snap.session_start_unix, Some(81_010));
+
+    // Switch foreground window AND exceed idle_timeout_secs -> Manual Status must hold.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 9202,
+        process_name: "firefox.exe".to_string(),
+        title: "Docs".to_string(),
+    });
+    *idle_slot.lock().expect("lock") = Some(120);
+    engine.tick_at(81_100);
+
+    let held = engine.snapshot();
+    assert!(held.manual_mode);
+    assert_eq!(held.app_name.as_deref(), Some("Deep Focus"));
+    assert_eq!(held.session_start_unix, Some(81_010));
+
+    {
+        let s = rpc_state.lock().expect("lock");
+        let payload = s.activities.last().expect("manual payload");
+        assert_eq!(payload.details, "Designing v1.1");
+        assert_eq!(payload.state.as_deref(), Some("No notifications"));
+        assert_eq!(payload.large_image.as_deref(), Some("zen"));
+        assert_eq!(payload.activity_type, PresenceActivityType::Listening);
+        assert_eq!(payload.buttons.len(), 1);
+        assert_eq!(payload.start_timestamp, 81_010);
+    }
+
+    // Clear Manual Status (with idle reset to 0) -> returns to active window detection.
+    *idle_slot.lock().expect("lock") = Some(0);
+    engine.handle_command_at(EngineCommand::SetManualStatus(None), 81_120);
+    let cleared = engine.snapshot();
+    assert!(!cleared.manual_mode);
+    assert_eq!(cleared.activity_type, PresenceActivityType::Playing);
+    assert_eq!(cleared.current_process.as_deref(), Some("firefox.exe"));
+    assert_eq!(cleared.session_start_unix, Some(81_120));
+}
+
+#[test]
+fn private_mode_overrides_manual_status_and_restores_it_on_exit() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, _det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 9301,
+        process_name: "Code.exe".to_string(),
+        title: "lib.rs".to_string(),
+    }));
+
+    let mut engine = PresenceEngine::new(
+        configured_app("111111111111111111"),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.handle_command_at(
+        EngineCommand::SetManualStatus(Some(ManualStatus {
+            name: "Writing Spec".to_string(),
+            detail: "Milestone v1.1".to_string(),
+            state: None,
+            icon_key: None,
+            activity_type: PresenceActivityType::Watching,
+            buttons: Vec::new(),
+        })),
+        82_000,
+    );
+    assert!(engine.snapshot().manual_mode);
+
+    // Enter Private Mode -> masks Manual Status without deleting it.
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 82_010);
+    let in_private = engine.snapshot();
+    assert!(in_private.private_mode);
+    assert!(in_private.manual_mode);
+    assert_eq!(in_private.app_name.as_deref(), Some("Private Mode"));
+    assert_eq!(in_private.activity_type, PresenceActivityType::Playing);
+    assert_eq!(
+        rpc_state
+            .lock()
+            .expect("lock")
+            .activities
+            .last()
+            .map(|a| a.details.as_str()),
+        Some(DEFAULT_PRIVATE_STATUS_TEXT)
+    );
+
+    // Exit Private Mode -> restores Manual Status with its original timestamp (82_000).
+    engine.handle_command_at(EngineCommand::TogglePrivateMode, 82_020);
+    let restored = engine.snapshot();
+    assert!(!restored.private_mode);
+    assert!(restored.manual_mode);
+    assert_eq!(restored.app_name.as_deref(), Some("Writing Spec"));
+    assert_eq!(restored.detail.as_deref(), Some("Milestone v1.1"));
+    assert_eq!(restored.activity_type, PresenceActivityType::Watching);
+    assert_eq!(restored.session_start_unix, Some(82_000));
 }
