@@ -994,6 +994,7 @@ pub fn apply_mapping_edit(
         name: display_name.trim().to_string(),
         icon,
         detail: detail.trim().to_string(),
+        ..AppMapping::default()
     };
 
     let mut next_cfg = config.clone();

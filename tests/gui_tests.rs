@@ -213,6 +213,7 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
             name: "My VS Code".to_string(),
             icon: "vscode".to_string(),
             detail: "Hacking ZenRPC".to_string(),
+            ..AppMapping::default()
         },
     );
     user_mappings.insert(
@@ -221,6 +222,7 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
             name: "Custom Tool".to_string(),
             icon: "custom_tool".to_string(),
             detail: "Building widgets".to_string(),
+            ..AppMapping::default()
         },
     );
 
@@ -271,6 +273,7 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
             name: "My Notes".to_string(),
             icon: "notepad".to_string(),
             detail: "Writing".to_string(),
+            ..AppMapping::default()
         },
     );
     let notepad_rows: Vec<_> = build_mapping_rows(&MappingCatalog::new(&notepad_override))

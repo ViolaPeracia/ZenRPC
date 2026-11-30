@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use zenrpc::config::{
-    AppConfig, AppMapping, ConfigError, DEFAULT_RECONNECT_DELAY_SECS, DEFAULT_UPDATE_INTERVAL_SECS,
-    MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
-    icons_dir_for_config, is_valid_discord_client_id, load_config, resolve_config_path,
+    AppConfig, AppMapping, ConfigError, DEFAULT_PRIVATE_STATUS_TEXT, DEFAULT_RECONNECT_DELAY_SECS,
+    DEFAULT_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS,
+    MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID, icons_dir_for_config,
+    is_valid_discord_client_id, load_config, normalize_process_list, resolve_config_path,
     save_config_atomic,
 };
 
@@ -206,6 +207,7 @@ fn save_config_atomic_replaces_existing_file_and_leaves_no_temp_files() {
             name: "My Tool".to_string(),
             icon: "mytool".to_string(),
             detail: "Building".to_string(),
+            ..AppMapping::default()
         },
     );
     let updated = AppConfig {
@@ -217,6 +219,7 @@ fn save_config_atomic_replaces_existing_file_and_leaves_no_temp_files() {
         minimize_to_tray: false,
         start_on_login: true,
         custom_mappings: custom,
+        ..AppConfig::default()
     };
     save_config_atomic(&updated, &path).expect("atomic overwrite");
 
@@ -240,4 +243,80 @@ fn save_config_atomic_replaces_existing_file_and_leaves_no_temp_files() {
         1,
         "atomic save must not leave temporary files behind: {entries:?}"
     );
+}
+
+#[test]
+fn privacy_fields_default_on_v1_config_and_omit_false_hide_title() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("v1_config.json");
+    fs::write(
+        &path,
+        r#"{
+            "client_id": "123456789012345678",
+            "custom_mappings": {
+                "mytool.exe": { "name": "My Tool", "icon": "mytool", "detail": "Building" }
+            }
+        }"#,
+    )
+    .expect("write v1 config");
+
+    let loaded = load_config(&path).expect("load v1 config");
+    assert_eq!(loaded.private_status_text, DEFAULT_PRIVATE_STATUS_TEXT);
+    assert!(loaded.exclude_processes.is_empty());
+    assert!(!loaded.custom_mappings["mytool.exe"].hide_title);
+
+    save_config_atomic(&loaded, &path).expect("resave config");
+    let raw = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        !raw.contains("hide_title"),
+        "hide_title=false must be omitted from serialized JSON: {raw}"
+    );
+}
+
+#[test]
+fn exclude_processes_and_private_status_text_normalize_safely() {
+    let cfg = AppConfig {
+        private_status_text: "  a ".to_string(),
+        exclude_processes: vec![
+            "1Password.EXE".to_string(),
+            "  1password ".to_string(),
+            "   ".to_string(),
+            "KeePassXC.exe".to_string(),
+        ],
+        ..AppConfig::default()
+    }
+    .normalized();
+
+    assert_eq!(cfg.private_status_text, DEFAULT_PRIVATE_STATUS_TEXT);
+    assert_eq!(cfg.exclude_processes, vec!["1password", "keepassxc"]);
+    assert!(cfg.is_process_excluded("1Password.exe"));
+    assert!(cfg.is_process_excluded("keepassxc"));
+    assert!(!cfg.is_process_excluded("Code.exe"));
+    assert!(!cfg.is_process_excluded("   "));
+
+    assert_eq!(
+        normalize_process_list(&[
+            "  FOO.EXE ".to_string(),
+            "foo".to_string(),
+            ".exe".to_string(),
+            "Bar".to_string(),
+        ]),
+        vec!["foo", "bar"]
+    );
+
+    // Empty and > 128 UTF-8 byte multibyte strings normalize cleanly on UTF-8 char boundaries.
+    let blank_cfg = AppConfig {
+        private_status_text: "   ".to_string(),
+        ..AppConfig::default()
+    }
+    .normalized();
+    assert_eq!(blank_cfg.private_status_text, DEFAULT_PRIVATE_STATUS_TEXT);
+
+    let long_vi_cfg = AppConfig {
+        private_status_text: "đ".repeat(65), // 130 UTF-8 bytes
+        ..AppConfig::default()
+    }
+    .normalized();
+    assert!(long_vi_cfg.private_status_text.len() <= 128);
+    assert_eq!(long_vi_cfg.private_status_text, "đ".repeat(64));
 }

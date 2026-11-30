@@ -89,6 +89,7 @@ fn user_override_beats_builtin_regardless_of_case_or_exe_suffix() {
             name: "VS Code Custom".to_string(),
             icon: "custom_vscode".to_string(),
             detail: "Shipping Rust".to_string(),
+            ..AppMapping::default()
         },
     );
 
@@ -110,6 +111,7 @@ fn user_override_beats_builtin_regardless_of_case_or_exe_suffix() {
             name: "VS Code Exe Custom".to_string(),
             icon: "vscode".to_string(),
             detail: "Debugging".to_string(),
+            ..AppMapping::default()
         },
     );
     let catalog_exe = MappingCatalog::new(&user_exe);
@@ -134,6 +136,7 @@ fn legacy_v021_config_with_unmodified_defaults_classified_as_default() {
             name: "My Custom App".to_string(),
             icon: "my_custom".to_string(),
             detail: "Working".to_string(),
+            ..AppMapping::default()
         },
     );
 
@@ -188,6 +191,7 @@ fn blank_name_and_detail_fallback_cleanly_and_sanitize_hostile_icon() {
             name: "   ".to_string(),
             icon: "../../Windows/win".to_string(),
             detail: "".to_string(),
+            ..AppMapping::default()
         },
     );
 

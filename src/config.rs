@@ -1,6 +1,6 @@
 //! Configuration schema, path resolution, validation, and atomic persistence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -11,6 +11,9 @@ use directories::ProjectDirs;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::mappings::normalize_lookup_key;
+use crate::rpc::{DISCORD_MAX_FIELD_BYTES, sanitize_discord_field};
 
 /// Minimum Discord Rich Presence update interval (Discord rate limit).
 pub const MIN_UPDATE_INTERVAL_SECS: u64 = 15;
@@ -24,6 +27,8 @@ pub const DEFAULT_RECONNECT_DELAY_SECS: u64 = 30;
 pub const MAX_INTERVAL_SECS: u64 = 86_400;
 /// Legacy placeholder client ID string that should be treated as unconfigured.
 pub const PLACEHOLDER_CLIENT_ID: &str = "YOUR_CLIENT_ID_HERE";
+/// Default Discord Rich Presence details shown while Private Mode is enabled.
+pub const DEFAULT_PRIVATE_STATUS_TEXT: &str = "Working privately";
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +41,8 @@ pub struct AppMapping {
     pub icon: String,
     #[serde(default)]
     pub detail: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_title: bool,
 }
 
 /// Persistent user configuration (`config.json`).
@@ -55,6 +62,13 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub start_on_login: bool,
+    #[serde(
+        default = "default_private_status_text",
+        deserialize_with = "deserialize_private_status_text"
+    )]
+    pub private_status_text: String,
+    #[serde(default, deserialize_with = "deserialize_exclude_processes")]
+    pub exclude_processes: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_custom_mappings")]
     pub custom_mappings: BTreeMap<String, AppMapping>,
 }
@@ -69,6 +83,15 @@ const fn default_reconnect_delay() -> u64 {
 
 const fn default_true() -> bool {
     true
+}
+
+fn default_private_status_text() -> String {
+    DEFAULT_PRIVATE_STATUS_TEXT.to_string()
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 fn deserialize_client_id<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -130,6 +153,20 @@ where
     deserializer.deserialize_any(ClientIdVisitor)
 }
 
+fn deserialize_private_status_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_else(default_private_status_text))
+}
+
+fn deserialize_exclude_processes<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 fn deserialize_custom_mappings<'de, D>(
     deserializer: D,
 ) -> Result<BTreeMap<String, AppMapping>, D::Error>
@@ -149,13 +186,28 @@ impl Default for AppConfig {
             clear_on_idle: true,
             minimize_to_tray: true,
             start_on_login: false,
+            private_status_text: default_private_status_text(),
+            exclude_processes: Vec::new(),
             custom_mappings: BTreeMap::new(),
         }
     }
 }
 
+/// Normalizes a process exclusion list (trimmed, `.exe`-stripped, lowercase, deduplicated in order).
+pub fn normalize_process_list(entries: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(entries.len());
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let key = normalize_lookup_key(entry);
+        if !key.is_empty() && seen.insert(key.clone()) {
+            out.push(key);
+        }
+    }
+    out
+}
+
 impl AppConfig {
-    /// Clamps timing intervals to safe bounds and trims `client_id`.
+    /// Clamps timing intervals to safe bounds, trims `client_id`, and normalizes privacy settings.
     pub fn normalized(mut self) -> Self {
         self.client_id = self.client_id.trim().to_string();
         self.update_interval = self
@@ -164,7 +216,22 @@ impl AppConfig {
         self.reconnect_delay = self
             .reconnect_delay
             .clamp(MIN_RECONNECT_DELAY_SECS, MAX_INTERVAL_SECS);
+        self.private_status_text =
+            sanitize_discord_field(&self.private_status_text, DISCORD_MAX_FIELD_BYTES)
+                .map(str::to_string)
+                .unwrap_or_else(default_private_status_text);
+        self.exclude_processes = normalize_process_list(&self.exclude_processes);
         self
+    }
+
+    /// Returns `true` when `proc_name` matches an entry in `exclude_processes`.
+    pub fn is_process_excluded(&self, proc_name: &str) -> bool {
+        let key = normalize_lookup_key(proc_name);
+        !key.is_empty()
+            && self
+                .exclude_processes
+                .iter()
+                .any(|entry| normalize_lookup_key(entry) == key)
     }
 
     /// Returns `true` when `client_id` is a valid Discord Application Snowflake ID (17–20 digits).

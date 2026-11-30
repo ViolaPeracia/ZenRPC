@@ -62,7 +62,8 @@ fn clean_process_name(raw: &str) -> String {
     }
 }
 
-fn normalize_lookup_key(raw: &str) -> String {
+/// Normalizes a process name for case-insensitive, `.exe`-agnostic lookups.
+pub fn normalize_lookup_key(raw: &str) -> String {
     strip_exe_suffix(raw).to_ascii_lowercase()
 }
 

@@ -275,7 +275,7 @@ impl SettingsForm {
             clear_on_idle: self.clear_on_idle,
             minimize_to_tray: self.minimize_to_tray,
             start_on_login: self.start_on_login,
-            custom_mappings: base.custom_mappings.clone(),
+            ..base.clone()
         })
     }
 
