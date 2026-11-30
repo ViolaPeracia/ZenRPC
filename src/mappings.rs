@@ -15,6 +15,7 @@ pub struct ResolvedApp {
     pub detail: String,
     pub icon: Option<String>,
     pub is_custom: bool,
+    pub hide_title: bool,
 }
 
 /// Catalog combining embedded built-in mappings with user overrides.
@@ -85,6 +86,7 @@ fn build_resolved(mapping: &AppMapping, clean_proc: &str, is_custom: bool) -> Re
         detail,
         icon,
         is_custom,
+        hide_title: mapping.hide_title,
     }
 }
 
@@ -177,6 +179,7 @@ impl MappingCatalog {
                     detail: "Editing image".to_string(),
                     icon: Some("gimp".to_string()),
                     is_custom: false,
+                    hide_title: false,
                 };
             }
 
@@ -189,6 +192,7 @@ impl MappingCatalog {
                     detail: "Chatting".to_string(),
                     icon: Some("discord".to_string()),
                     is_custom: false,
+                    hide_title: false,
                 };
             }
         }
@@ -198,6 +202,7 @@ impl MappingCatalog {
             detail: format!("Using {clean}"),
             icon: None,
             is_custom: false,
+            hide_title: false,
         }
     }
 

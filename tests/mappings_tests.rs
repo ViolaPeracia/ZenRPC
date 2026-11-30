@@ -101,6 +101,7 @@ fn user_override_beats_builtin_regardless_of_case_or_exe_suffix() {
             detail: "Shipping Rust".to_string(),
             icon: Some("custom_vscode".to_string()),
             is_custom: true,
+            hide_title: false,
         }
     );
 
@@ -122,6 +123,7 @@ fn user_override_beats_builtin_regardless_of_case_or_exe_suffix() {
             detail: "Debugging".to_string(),
             icon: Some("vscode".to_string()),
             is_custom: true,
+            hide_title: false,
         }
     );
 }
@@ -203,6 +205,7 @@ fn blank_name_and_detail_fallback_cleanly_and_sanitize_hostile_icon() {
             detail: "Using MyTool".to_string(),
             icon: None,
             is_custom: true,
+            hide_title: false,
         }
     );
 }
@@ -217,6 +220,7 @@ fn unrecognized_process_falls_back_to_clean_name() {
             detail: "Using UnknownUtility".to_string(),
             icon: None,
             is_custom: false,
+            hide_title: false,
         }
     );
     assert_eq!(
@@ -226,6 +230,32 @@ fn unrecognized_process_falls_back_to_clean_name() {
             detail: "Using Unknown".to_string(),
             icon: None,
             is_custom: false,
+            hide_title: false,
         }
     );
+}
+
+#[test]
+fn per_app_hide_title_propagates_and_differentiates_builtin_override() {
+    let mut user = BTreeMap::new();
+    let override_mapping = AppMapping {
+        name: "Google Chrome".to_string(),
+        icon: "chrome".to_string(),
+        detail: "Browsing".to_string(),
+        hide_title: true,
+    };
+    user.insert("chrome.exe".to_string(), override_mapping.clone());
+
+    let catalog = MappingCatalog::new(&user);
+    assert!(
+        !catalog.matches_builtin_default("chrome.exe", &override_mapping),
+        "hide_title=true must count as a distinct custom override over built-in chrome.exe"
+    );
+    let resolved = catalog.resolve("CHROME.EXE");
+    assert!(resolved.is_custom);
+    assert!(resolved.hide_title);
+
+    let default_code = catalog.resolve("Code.exe");
+    assert!(!default_code.is_custom);
+    assert!(!default_code.hide_title);
 }
