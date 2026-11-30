@@ -25,6 +25,8 @@ pub const MIN_RECONNECT_DELAY_SECS: u64 = 5;
 pub const DEFAULT_RECONNECT_DELAY_SECS: u64 = 30;
 /// Maximum allowed timing interval (24 hours) to prevent overflow in timestamp arithmetic.
 pub const MAX_INTERVAL_SECS: u64 = 86_400;
+/// Minimum non-zero AFK idle timeout in seconds.
+pub const MIN_IDLE_TIMEOUT_SECS: u64 = 60;
 /// Legacy placeholder client ID string that should be treated as unconfigured.
 pub const PLACEHOLDER_CLIENT_ID: &str = "YOUR_CLIENT_ID_HERE";
 /// Default Discord Rich Presence details shown while Private Mode is enabled.
@@ -81,6 +83,8 @@ pub struct AppConfig {
     pub start_on_login: bool,
     #[serde(default)]
     pub log_to_file: bool,
+    #[serde(default)]
+    pub idle_timeout_secs: u64,
     #[serde(
         default = "default_private_status_text",
         deserialize_with = "deserialize_private_status_text"
@@ -208,6 +212,7 @@ impl Default for AppConfig {
             minimize_to_tray: true,
             start_on_login: false,
             log_to_file: false,
+            idle_timeout_secs: 0,
             private_status_text: default_private_status_text(),
             exclude_processes: Vec::new(),
             title_rules: Vec::new(),
@@ -239,6 +244,11 @@ impl AppConfig {
         self.reconnect_delay = self
             .reconnect_delay
             .clamp(MIN_RECONNECT_DELAY_SECS, MAX_INTERVAL_SECS);
+        if self.idle_timeout_secs > 0 {
+            self.idle_timeout_secs = self
+                .idle_timeout_secs
+                .clamp(MIN_IDLE_TIMEOUT_SECS, MAX_INTERVAL_SECS);
+        }
         self.private_status_text =
             sanitize_discord_field(&self.private_status_text, DISCORD_MAX_FIELD_BYTES)
                 .map(str::to_string)

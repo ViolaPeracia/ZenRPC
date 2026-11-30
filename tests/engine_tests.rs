@@ -90,30 +90,54 @@ impl RpcClient for MockRpc {
     }
 }
 
+type SharedWindowSlot = Arc<Mutex<Option<ActiveWindow>>>;
+type SharedIdleSlot = Arc<Mutex<Option<u64>>>;
+
 #[derive(Clone, Default)]
 struct MockDetector {
-    current: Arc<Mutex<Option<ActiveWindow>>>,
+    current: SharedWindowSlot,
     calls: Arc<AtomicUsize>,
+    idle_secs: SharedIdleSlot,
 }
 
 impl MockDetector {
-    fn new(initial: Option<ActiveWindow>) -> (Self, Arc<Mutex<Option<ActiveWindow>>>) {
+    fn new(initial: Option<ActiveWindow>) -> (Self, SharedWindowSlot) {
         let (det, current, _calls) = Self::new_with_counter(initial);
         (det, current)
     }
 
     fn new_with_counter(
         initial: Option<ActiveWindow>,
-    ) -> (Self, Arc<Mutex<Option<ActiveWindow>>>, Arc<AtomicUsize>) {
+    ) -> (Self, SharedWindowSlot, Arc<AtomicUsize>) {
         let current = Arc::new(Mutex::new(initial));
         let calls = Arc::new(AtomicUsize::new(0));
+        let idle_secs = Arc::new(Mutex::new(None));
         (
             Self {
                 current: Arc::clone(&current),
                 calls: Arc::clone(&calls),
+                idle_secs,
             },
             current,
             calls,
+        )
+    }
+
+    fn new_with_idle(
+        initial: Option<ActiveWindow>,
+        initial_idle: Option<u64>,
+    ) -> (Self, SharedWindowSlot, SharedIdleSlot) {
+        let current = Arc::new(Mutex::new(initial));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let idle_secs = Arc::new(Mutex::new(initial_idle));
+        (
+            Self {
+                current: Arc::clone(&current),
+                calls,
+                idle_secs: Arc::clone(&idle_secs),
+            },
+            current,
+            idle_secs,
         )
     }
 }
@@ -122,6 +146,10 @@ impl WindowDetector for MockDetector {
     fn active_window(&mut self) -> Option<ActiveWindow> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.current.lock().expect("mock detector lock").clone()
+    }
+
+    fn idle_secs(&mut self) -> Option<u64> {
+        *self.idle_secs.lock().expect("mock idle lock")
     }
 }
 
@@ -1407,4 +1435,64 @@ fn title_rule_transition_inside_same_browser_resets_session_timer_while_unmatche
             .map(|a| a.start_timestamp),
         Some(1_040)
     );
+}
+
+#[test]
+fn real_idle_timeout_clears_auto_presence_and_resets_timer_on_return_but_respects_lock() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, _det_slot, idle_slot) = MockDetector::new_with_idle(
+        Some(ActiveWindow {
+            pid: 9001,
+            process_name: "Code.exe".to_string(),
+            title: "idle.rs".to_string(),
+        }),
+        Some(0),
+    );
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.idle_timeout_secs = 60;
+    cfg.clear_on_idle = false;
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(1_000);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+    assert_eq!(engine.snapshot().session_start_unix, Some(1_000));
+
+    // Reaching idle_timeout_secs clears presence even if clear_on_idle is false.
+    *idle_slot.lock().expect("lock") = Some(60);
+    engine.tick_at(1_065);
+    assert_eq!(engine.snapshot().current_process, None);
+    assert_eq!(engine.snapshot().session_start_unix, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+
+    // User returns -> broadcasts Code.exe with a fresh start_timestamp == 1070.
+    *idle_slot.lock().expect("lock") = Some(0);
+    engine.tick_at(1_070);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+    assert_eq!(engine.snapshot().session_start_unix, Some(1_070));
+
+    // Lock app -> idle timeout must NOT clear locked_target.
+    engine.handle_command_at(EngineCommand::ToggleLock, 1_075);
+    assert!(engine.snapshot().locked);
+    *idle_slot.lock().expect("lock") = Some(120);
+    engine.tick_at(1_200);
+    assert!(engine.snapshot().locked);
+    assert_eq!(
+        engine.snapshot().current_process.as_deref(),
+        Some("Code.exe")
+    );
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
 }

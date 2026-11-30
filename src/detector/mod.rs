@@ -17,6 +17,18 @@ pub struct ActiveWindow {
 pub trait WindowDetector: Send {
     /// Returns the currently focused window, or `None` when idle or unavailable.
     fn active_window(&mut self) -> Option<ActiveWindow>;
+
+    /// Returns elapsed seconds since the last user input event, if supported.
+    fn idle_secs(&mut self) -> Option<u64> {
+        None
+    }
+}
+
+/// Computes elapsed idle seconds from a 64-bit current tick count and a 32-bit
+/// `GetLastInputInfo` tick timestamp, handling 49.7-day `u32` wraparound safely.
+pub fn compute_idle_secs_from_ticks(now_tick_ms: u64, last_input_tick_ms: u32) -> u64 {
+    let elapsed_ms = (now_tick_ms as u32).wrapping_sub(last_input_tick_ms);
+    u64::from(elapsed_ms) / 1000
 }
 
 /// Decodes a UTF-16 slice lossily, stopping at the first NUL terminator if present.

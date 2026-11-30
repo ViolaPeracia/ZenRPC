@@ -451,6 +451,15 @@ impl PresenceEngine {
             return self.locked_target.clone();
         }
 
+        if self.config.idle_timeout_secs > 0
+            && self
+                .detector
+                .idle_secs()
+                .is_some_and(|idle| idle >= self.config.idle_timeout_secs)
+        {
+            return None;
+        }
+
         let self_pid = std::process::id();
         match self.detector.active_window() {
             Some(win) if win.pid == self_pid => {

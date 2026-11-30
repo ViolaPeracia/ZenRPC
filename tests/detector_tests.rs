@@ -1,6 +1,6 @@
 use zenrpc::detector::{
-    ActiveWindow, WindowDetector, decode_utf16_lossy, default_detector, extract_executable_name,
-    normalize_window_title,
+    ActiveWindow, WindowDetector, compute_idle_secs_from_ticks, decode_utf16_lossy,
+    default_detector, extract_executable_name, normalize_window_title,
 };
 
 #[test]
@@ -145,4 +145,16 @@ fn windows_process_name_for_pid_rejects_zero_and_resolves_current_process() {
         detected.eq_ignore_ascii_case(&expected),
         "expected process name {expected:?}, got {detected:?}"
     );
+}
+
+#[test]
+fn idle_tick_calculation_handles_normal_and_u32_wraparound() {
+    assert_eq!(compute_idle_secs_from_ticks(120_000, 60_000), 60);
+    assert_eq!(compute_idle_secs_from_ticks(60_500, 60_000), 0);
+
+    // Wraparound across u32::MAX (49.7-day uptime):
+    // last_input = u32::MAX - 5_000, now_tick_ms = u32::MAX + 5_001 -> elapsed = 10_000ms -> 10s.
+    let now_wrapped = u64::from(u32::MAX) + 5_001;
+    let last_input = u32::MAX - 5_000;
+    assert_eq!(compute_idle_secs_from_ticks(now_wrapped, last_input), 10);
 }

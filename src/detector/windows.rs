@@ -1,17 +1,20 @@
 //! Native Win32 active foreground window and process detector.
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId,
 };
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
 
 use super::{
-    ActiveWindow, WindowDetector, decode_utf16_lossy, extract_executable_name,
-    normalize_window_title,
+    ActiveWindow, WindowDetector, compute_idle_secs_from_ticks, decode_utf16_lossy,
+    extract_executable_name, normalize_window_title,
 };
 
 /// Upper bound on UTF-16 code units read from a window title to guard against
@@ -77,6 +80,76 @@ impl WindowDetector for WindowsDetector {
         let hwnd = unsafe { GetForegroundWindow() };
         window_from_hwnd(hwnd)
     }
+
+    fn idle_secs(&mut self) -> Option<u64> {
+        let mut info = LASTINPUTINFO {
+            cbSize: u32::try_from(std::mem::size_of::<LASTINPUTINFO>()).ok()?,
+            dwTime: 0,
+        };
+        // SAFETY: `info.cbSize` is initialized to `size_of::<LASTINPUTINFO>()` and
+        // `&mut info` is a valid, aligned writable struct pointer for `GetLastInputInfo`.
+        let ok = unsafe { GetLastInputInfo(&mut info) }.as_bool();
+        if !ok {
+            return None;
+        }
+        // SAFETY: `GetTickCount64` takes no pointers and has no preconditions.
+        let now_tick_ms = unsafe { GetTickCount64() };
+        Some(compute_idle_secs_from_ticks(now_tick_ms, info.dwTime))
+    }
+}
+
+struct UwpChildSearch {
+    host_pid: u32,
+    core_window_pid: Option<u32>,
+    first_distinct_pid: Option<u32>,
+}
+
+unsafe extern "system" fn uwp_child_enum_proc(child_hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL::from(false);
+    }
+    // SAFETY: `lparam` was constructed from `&mut UwpChildSearch` in `resolve_uwp_child_pid`,
+    // which stays alive and unaliased for the synchronous duration of `EnumChildWindows`.
+    let state = unsafe { &mut *(lparam.0 as *mut UwpChildSearch) };
+    let Some(child_pid) = read_window_pid(child_hwnd) else {
+        return BOOL::from(true);
+    };
+    if child_pid == state.host_pid {
+        return BOOL::from(true);
+    }
+
+    state.first_distinct_pid.get_or_insert(child_pid);
+
+    let mut class_buf = [0u16; 64];
+    // SAFETY: `class_buf` is a live mutable UTF-16 slice passed to `GetClassNameW`.
+    let copied = unsafe { GetClassNameW(child_hwnd, &mut class_buf) };
+    if let Ok(len) = usize::try_from(copied)
+        && len > 0
+    {
+        let used = len.min(class_buf.len());
+        if decode_utf16_lossy(&class_buf[..used]) == "Windows.UI.Core.CoreWindow" {
+            state.core_window_pid = Some(child_pid);
+            return BOOL::from(false);
+        }
+    }
+
+    BOOL::from(true)
+}
+
+fn resolve_uwp_child_pid(host_hwnd: HWND, host_pid: u32) -> Option<u32> {
+    if host_hwnd.is_invalid() || host_pid == 0 {
+        return None;
+    }
+    let mut state = UwpChildSearch {
+        host_pid,
+        core_window_pid: None,
+        first_distinct_pid: None,
+    };
+    let lparam = LPARAM(&mut state as *mut UwpChildSearch as isize);
+    // SAFETY: `host_hwnd` is a valid foreground window handle, `uwp_child_enum_proc`
+    // matches `WNDENUMPROC`, and `state` outlives the synchronous `EnumChildWindows` call.
+    let _ = unsafe { EnumChildWindows(Some(host_hwnd), Some(uwp_child_enum_proc), lparam) };
+    state.core_window_pid.or(state.first_distinct_pid)
 }
 
 fn window_from_hwnd(hwnd: HWND) -> Option<ActiveWindow> {
@@ -84,8 +157,15 @@ fn window_from_hwnd(hwnd: HWND) -> Option<ActiveWindow> {
         return None;
     }
 
-    let pid = read_window_pid(hwnd)?;
-    let process_name = process_name_for_pid(pid)?;
+    let mut pid = read_window_pid(hwnd)?;
+    let mut process_name = process_name_for_pid(pid)?;
+    if process_name.eq_ignore_ascii_case("ApplicationFrameHost.exe")
+        && let Some(child_pid) = resolve_uwp_child_pid(hwnd, pid)
+        && let Some(child_name) = process_name_for_pid(child_pid)
+    {
+        pid = child_pid;
+        process_name = child_name;
+    }
     let title = read_window_title(hwnd);
 
     Some(ActiveWindow {

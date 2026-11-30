@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use zenrpc::config::{
     AppConfig, AppMapping, ConfigError, DEFAULT_PRIVATE_STATUS_TEXT, DEFAULT_RECONNECT_DELAY_SECS,
-    DEFAULT_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS,
-    MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID, icons_dir_for_config,
-    is_valid_discord_client_id, load_config, logs_dir_for_config, normalize_process_list,
-    resolve_config_path, save_config_atomic,
+    DEFAULT_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS, MIN_IDLE_TIMEOUT_SECS,
+    MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    icons_dir_for_config, is_valid_discord_client_id, load_config, logs_dir_for_config,
+    normalize_process_list, resolve_config_path, save_config_atomic,
 };
 use zenrpc::logging::RotatingFileWriter;
 
@@ -348,4 +348,28 @@ fn log_to_file_defaults_false_and_logs_dir_is_sibling_to_config() {
         logs_dir_for_config(Path::new("C:/ZenRPC/config.json")),
         PathBuf::from("C:/ZenRPC/logs")
     );
+}
+
+#[test]
+fn idle_timeout_secs_keeps_zero_and_clamps_nonzero_bounds() {
+    let disabled = AppConfig {
+        idle_timeout_secs: 0,
+        ..AppConfig::default()
+    }
+    .normalized();
+    assert_eq!(disabled.idle_timeout_secs, 0);
+
+    let too_small = AppConfig {
+        idle_timeout_secs: 15,
+        ..AppConfig::default()
+    }
+    .normalized();
+    assert_eq!(too_small.idle_timeout_secs, MIN_IDLE_TIMEOUT_SECS);
+
+    let too_large = AppConfig {
+        idle_timeout_secs: MAX_INTERVAL_SECS + 100,
+        ..AppConfig::default()
+    }
+    .normalized();
+    assert_eq!(too_large.idle_timeout_secs, MAX_INTERVAL_SECS);
 }
