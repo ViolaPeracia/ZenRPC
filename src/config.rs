@@ -15,6 +15,13 @@ use thiserror::Error;
 use crate::mappings::normalize_lookup_key;
 use crate::rpc::{DISCORD_MAX_FIELD_BYTES, sanitize_discord_field};
 
+/// Maximum UTF-8 byte length for a Discord Rich Presence button label.
+pub const DISCORD_MAX_BUTTON_LABEL_BYTES: usize = 32;
+/// Maximum UTF-8 byte length for a Discord Rich Presence button URL.
+pub const DISCORD_MAX_BUTTON_URL_BYTES: usize = 512;
+/// Maximum number of clickable buttons per Discord Rich Presence activity.
+pub const DISCORD_MAX_BUTTONS: usize = 2;
+
 /// Minimum Discord Rich Presence update interval (Discord rate limit).
 pub const MIN_UPDATE_INTERVAL_SECS: u64 = 15;
 /// Default Discord Rich Presence update interval.
@@ -34,6 +41,26 @@ pub const DEFAULT_PRIVATE_STATUS_TEXT: &str = "Working privately";
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Discord Rich Presence activity verb shown before the application name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PresenceActivityType {
+    #[default]
+    Playing,
+    Listening,
+    Watching,
+    Competing,
+}
+
+/// Clickable HTTPS button attached to a Discord Rich Presence activity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PresenceButton {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub url: String,
+}
+
 /// Single process-to-presence mapping entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AppMapping {
@@ -45,6 +72,14 @@ pub struct AppMapping {
     pub detail: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hide_title: bool,
+    #[serde(default, skip_serializing_if = "is_default_activity_type")]
+    pub activity_type: PresenceActivityType,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub small_image: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub small_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<PresenceButton>,
 }
 
 /// Title-based override rule matching `(process, title_contains)` before process mappings.
@@ -62,6 +97,14 @@ pub struct TitleRule {
     pub detail: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hide_title: bool,
+    #[serde(default, skip_serializing_if = "is_default_activity_type")]
+    pub activity_type: PresenceActivityType,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub small_image: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub small_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<PresenceButton>,
 }
 
 /// Persistent user configuration (`config.json`).
@@ -117,6 +160,49 @@ fn default_private_status_text() -> String {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_false(v: &bool) -> bool {
     !*v
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_default_activity_type(v: &PresenceActivityType) -> bool {
+    matches!(v, PresenceActivityType::Playing)
+}
+
+/// Validates that a Discord Rich Presence button URL uses `https://` with a non-empty host,
+/// no whitespace or control characters, and fits Discord's 512-byte limit.
+pub fn is_valid_https_button_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    if trimmed.len() > DISCORD_MAX_BUTTON_URL_BYTES
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
+    !host.is_empty()
+}
+
+/// Sanitizes and caps Rich Presence buttons to at most 2 valid HTTPS entries.
+pub fn sanitize_presence_buttons(buttons: &[PresenceButton]) -> Vec<PresenceButton> {
+    let mut out = Vec::with_capacity(DISCORD_MAX_BUTTONS);
+    for btn in buttons {
+        if out.len() >= DISCORD_MAX_BUTTONS {
+            break;
+        }
+        let Some(label) = sanitize_discord_field(&btn.label, DISCORD_MAX_BUTTON_LABEL_BYTES) else {
+            continue;
+        };
+        let url = btn.url.trim();
+        if !is_valid_https_button_url(url) {
+            continue;
+        }
+        out.push(PresenceButton {
+            label: label.to_string(),
+            url: url.to_string(),
+        });
+    }
+    out
 }
 
 fn deserialize_client_id<'de, D>(deserializer: D) -> Result<String, D::Error>

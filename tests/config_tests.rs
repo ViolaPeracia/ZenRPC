@@ -8,8 +8,9 @@ use zenrpc::config::{
     AppConfig, AppMapping, ConfigError, DEFAULT_PRIVATE_STATUS_TEXT, DEFAULT_RECONNECT_DELAY_SECS,
     DEFAULT_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS, MIN_IDLE_TIMEOUT_SECS,
     MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
-    icons_dir_for_config, is_valid_discord_client_id, load_config, logs_dir_for_config,
-    normalize_process_list, resolve_config_path, save_config_atomic,
+    PresenceActivityType, PresenceButton, icons_dir_for_config, is_valid_discord_client_id,
+    is_valid_https_button_url, load_config, logs_dir_for_config, normalize_process_list,
+    resolve_config_path, save_config_atomic,
 };
 use zenrpc::logging::RotatingFileWriter;
 
@@ -372,4 +373,52 @@ fn idle_timeout_secs_keeps_zero_and_clamps_nonzero_bounds() {
     }
     .normalized();
     assert_eq!(too_large.idle_timeout_secs, MAX_INTERVAL_SECS);
+}
+
+#[test]
+fn button_url_validation_accepts_https_and_rejects_unsafe_schemes() {
+    assert!(is_valid_https_button_url(
+        "https://github.com/ViolaPeracia/ZenRPC"
+    ));
+
+    for bad in [
+        "",
+        "http://example.com",
+        "javascript:alert(1)",
+        "https://",
+        "https://exa mple.com",
+        "https://example.com/\nfoo",
+    ] {
+        assert!(
+            !is_valid_https_button_url(bad),
+            "expected '{bad}' to be rejected"
+        );
+    }
+
+    let over_512 = format!("https://example.com/{}", "a".repeat(500));
+    assert!(over_512.len() > 512);
+    assert!(!is_valid_https_button_url(&over_512));
+
+    // Default activity_type and empty buttons/small_image are omitted from serialized JSON.
+    let mut cfg = AppConfig::default();
+    cfg.custom_mappings.insert(
+        "vlc.exe".to_string(),
+        AppMapping {
+            name: "VLC".to_string(),
+            icon: "vlc".to_string(),
+            detail: "Watching".to_string(),
+            activity_type: PresenceActivityType::default(),
+            small_image: String::new(),
+            small_text: String::new(),
+            buttons: vec![PresenceButton {
+                label: "Repo".to_string(),
+                url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+            }],
+            ..AppMapping::default()
+        },
+    );
+    let json = serde_json::to_string(&cfg).expect("serialize");
+    assert!(!json.contains("activity_type"));
+    assert!(!json.contains("small_image"));
+    assert!(json.contains("buttons"));
 }

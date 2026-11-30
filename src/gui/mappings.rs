@@ -1393,6 +1393,7 @@ pub fn apply_mapping_edit(
         icon,
         detail: detail.trim().to_string(),
         hide_title,
+        ..AppMapping::default()
     };
 
     let mut next_cfg = config.clone();
@@ -1461,6 +1462,7 @@ pub fn apply_title_rule_edit(
         icon,
         detail: detail.trim().to_string(),
         hide_title,
+        ..TitleRule::default()
     };
 
     let mut next_cfg = config.clone();

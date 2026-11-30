@@ -4,18 +4,25 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use crate::DEFAULT_MAPPINGS_JSON;
-use crate::config::{AppMapping, TitleRule};
+use crate::config::{
+    AppMapping, PresenceActivityType, PresenceButton, TitleRule, sanitize_presence_buttons,
+};
+use crate::rpc::{DISCORD_MAX_FIELD_BYTES, sanitize_discord_field};
 
 static BUILTIN_DEFAULTS: OnceLock<BTreeMap<String, AppMapping>> = OnceLock::new();
 
 /// Resolved application metadata for Discord Rich Presence and GUI preview.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResolvedApp {
     pub name: String,
     pub detail: String,
     pub icon: Option<String>,
     pub is_custom: bool,
     pub hide_title: bool,
+    pub activity_type: PresenceActivityType,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    pub buttons: Vec<PresenceButton>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +95,10 @@ fn build_resolved(mapping: &AppMapping, clean_proc: &str, is_custom: bool) -> Re
         mapping.detail.trim().to_string()
     };
     let icon = sanitize_icon_key(&mapping.icon);
+    let small_image = sanitize_icon_key(&mapping.small_image);
+    let small_text =
+        sanitize_discord_field(&mapping.small_text, DISCORD_MAX_FIELD_BYTES).map(str::to_string);
+    let buttons = sanitize_presence_buttons(&mapping.buttons);
 
     ResolvedApp {
         name,
@@ -95,6 +106,10 @@ fn build_resolved(mapping: &AppMapping, clean_proc: &str, is_custom: bool) -> Re
         icon,
         is_custom,
         hide_title: mapping.hide_title,
+        activity_type: mapping.activity_type,
+        small_image,
+        small_text,
+        buttons,
     }
 }
 
@@ -174,6 +189,10 @@ impl MappingCatalog {
                         icon: rule.icon.clone(),
                         detail: rule.detail.clone(),
                         hide_title: rule.hide_title,
+                        activity_type: rule.activity_type,
+                        small_image: rule.small_image.clone(),
+                        small_text: rule.small_text.clone(),
+                        buttons: rule.buttons.clone(),
                     },
                 })
             })
@@ -240,8 +259,7 @@ impl MappingCatalog {
                     name: "GIMP".to_string(),
                     detail: "Editing image".to_string(),
                     icon: Some("gimp".to_string()),
-                    is_custom: false,
-                    hide_title: false,
+                    ..ResolvedApp::default()
                 };
             }
 
@@ -253,8 +271,7 @@ impl MappingCatalog {
                     name: "Discord PTB".to_string(),
                     detail: "Chatting".to_string(),
                     icon: Some("discord".to_string()),
-                    is_custom: false,
-                    hide_title: false,
+                    ..ResolvedApp::default()
                 };
             }
         }
@@ -262,9 +279,7 @@ impl MappingCatalog {
         ResolvedApp {
             name: clean.clone(),
             detail: format!("Using {clean}"),
-            icon: None,
-            is_custom: false,
-            hide_title: false,
+            ..ResolvedApp::default()
         }
     }
 

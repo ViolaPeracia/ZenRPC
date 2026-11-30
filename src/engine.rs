@@ -646,10 +646,8 @@ impl PresenceEngine {
                 .to_string();
             return Some(ActivityPayload {
                 details,
-                state: None,
-                large_image: None,
-                large_text: None,
                 start_timestamp: self.private_session_start_unix.unwrap_or(0),
+                ..ActivityPayload::default()
             });
         }
 
@@ -671,6 +669,10 @@ impl PresenceEngine {
             state,
             large_image: resolved.icon.clone(),
             large_text,
+            small_image: resolved.small_image.clone(),
+            small_text: resolved.small_text.clone(),
+            activity_type: resolved.activity_type,
+            buttons: resolved.buttons.clone(),
             start_timestamp: app.start_unix,
         })
     }

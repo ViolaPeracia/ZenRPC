@@ -101,7 +101,7 @@ fn user_override_beats_builtin_regardless_of_case_or_exe_suffix() {
             detail: "Shipping Rust".to_string(),
             icon: Some("custom_vscode".to_string()),
             is_custom: true,
-            hide_title: false,
+            ..ResolvedApp::default()
         }
     );
 
@@ -123,7 +123,7 @@ fn user_override_beats_builtin_regardless_of_case_or_exe_suffix() {
             detail: "Debugging".to_string(),
             icon: Some("vscode".to_string()),
             is_custom: true,
-            hide_title: false,
+            ..ResolvedApp::default()
         }
     );
 }
@@ -205,7 +205,7 @@ fn blank_name_and_detail_fallback_cleanly_and_sanitize_hostile_icon() {
             detail: "Using MyTool".to_string(),
             icon: None,
             is_custom: true,
-            hide_title: false,
+            ..ResolvedApp::default()
         }
     );
 }
@@ -218,9 +218,7 @@ fn unrecognized_process_falls_back_to_clean_name() {
         ResolvedApp {
             name: "UnknownUtility".to_string(),
             detail: "Using UnknownUtility".to_string(),
-            icon: None,
-            is_custom: false,
-            hide_title: false,
+            ..ResolvedApp::default()
         }
     );
     assert_eq!(
@@ -228,9 +226,7 @@ fn unrecognized_process_falls_back_to_clean_name() {
         ResolvedApp {
             name: "Unknown".to_string(),
             detail: "Using Unknown".to_string(),
-            icon: None,
-            is_custom: false,
-            hide_title: false,
+            ..ResolvedApp::default()
         }
     );
 }
@@ -243,6 +239,7 @@ fn per_app_hide_title_propagates_and_differentiates_builtin_override() {
         icon: "chrome".to_string(),
         detail: "Browsing".to_string(),
         hide_title: true,
+        ..AppMapping::default()
     };
     user.insert("chrome.exe".to_string(), override_mapping.clone());
 
@@ -270,6 +267,7 @@ fn title_rule_matches_case_insensitively_before_process_mapping() {
             icon: "youtube".to_string(),
             detail: "Watching video".to_string(),
             hide_title: false,
+            ..TitleRule::default()
         },
         TitleRule {
             process: "*".to_string(),
@@ -278,6 +276,7 @@ fn title_rule_matches_case_insensitively_before_process_mapping() {
             icon: "github".to_string(),
             detail: "Reviewing PR".to_string(),
             hide_title: true,
+            ..TitleRule::default()
         },
     ];
     let catalog = MappingCatalog::with_title_rules(&BTreeMap::new(), &rules);

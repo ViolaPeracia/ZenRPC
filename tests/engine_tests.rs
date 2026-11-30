@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use zenrpc::config::{
-    AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, PLACEHOLDER_CLIENT_ID, TitleRule,
+    AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, PLACEHOLDER_CLIENT_ID,
+    PresenceActivityType, PresenceButton, TitleRule,
 };
 use zenrpc::detector::{ActiveWindow, WindowDetector};
 use zenrpc::engine::{
@@ -1068,6 +1069,7 @@ fn per_app_hide_title_suppresses_state_and_preview_only_for_that_app() {
             icon: "chrome".to_string(),
             detail: "Browsing".to_string(),
             hide_title: true,
+            ..AppMapping::default()
         },
     );
     let mut cfg = configured_app("111111111111111111");
@@ -1355,6 +1357,7 @@ fn title_rule_transition_inside_same_browser_resets_session_timer_while_unmatche
             icon: "youtube".to_string(),
             detail: "Watching video".to_string(),
             hide_title: false,
+            ..TitleRule::default()
         },
         TitleRule {
             process: "chrome.exe".to_string(),
@@ -1363,6 +1366,7 @@ fn title_rule_transition_inside_same_browser_resets_session_timer_while_unmatche
             icon: "github".to_string(),
             detail: "Reviewing code".to_string(),
             hide_title: false,
+            ..TitleRule::default()
         },
     ];
 
@@ -1495,4 +1499,70 @@ fn real_idle_timeout_clears_auto_presence_and_resets_timer_on_return_but_respect
         Some("Code.exe")
     );
     assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+}
+
+#[test]
+fn rich_presence_fields_propagate_from_mapping_to_activity_payload_and_cap_two_buttons() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, _det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 9101,
+        process_name: "vlc.exe".to_string(),
+        title: "RustConf Talk".to_string(),
+    }));
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.custom_mappings.insert(
+        "vlc.exe".to_string(),
+        AppMapping {
+            name: "VLC Media Player".to_string(),
+            icon: "vlc".to_string(),
+            detail: "Watching talk".to_string(),
+            activity_type: PresenceActivityType::Watching,
+            small_image: "zen".to_string(),
+            small_text: "Focus".to_string(),
+            buttons: vec![
+                PresenceButton {
+                    label: "Unsafe".to_string(),
+                    url: "http://example.com".to_string(),
+                },
+                PresenceButton {
+                    label: "đ".repeat(20), // 40 UTF-8 bytes -> truncated to <= 32 bytes
+                    url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+                },
+                PresenceButton {
+                    label: "Docs".to_string(),
+                    url: "https://docs.rs".to_string(),
+                },
+                PresenceButton {
+                    label: "Extra".to_string(),
+                    url: "https://rust-lang.org".to_string(),
+                },
+            ],
+            ..AppMapping::default()
+        },
+    );
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    engine.tick_at(80_000);
+    let s = rpc_state.lock().expect("lock");
+    let payload = s.activities.last().expect("vlc payload");
+    assert_eq!(payload.activity_type, PresenceActivityType::Watching);
+    assert_eq!(payload.small_image.as_deref(), Some("zen"));
+    assert_eq!(payload.small_text.as_deref(), Some("Focus"));
+    assert_eq!(payload.buttons.len(), 2);
+    assert_eq!(payload.buttons[0].label, "đ".repeat(16));
+    assert!(payload.buttons[0].label.len() <= 32);
+    assert_eq!(
+        payload.buttons[0].url,
+        "https://github.com/ViolaPeracia/ZenRPC"
+    );
+    assert_eq!(payload.buttons[1].label, "Docs");
+    assert_eq!(payload.buttons[1].url, "https://docs.rs");
 }

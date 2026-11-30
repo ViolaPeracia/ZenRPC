@@ -622,6 +622,7 @@ fn apply_title_rule_edit_validates_required_fields_and_icon_key() {
             icon: "youtube".to_string(),
             detail: "Watching video".to_string(),
             hide_title: true,
+            ..TitleRule::default()
         }]
     );
 
