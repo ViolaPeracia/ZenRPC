@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
@@ -7,9 +8,10 @@ use zenrpc::config::{
     AppConfig, AppMapping, ConfigError, DEFAULT_PRIVATE_STATUS_TEXT, DEFAULT_RECONNECT_DELAY_SECS,
     DEFAULT_UPDATE_INTERVAL_SECS, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS,
     MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID, icons_dir_for_config,
-    is_valid_discord_client_id, load_config, normalize_process_list, resolve_config_path,
-    save_config_atomic,
+    is_valid_discord_client_id, load_config, logs_dir_for_config, normalize_process_list,
+    resolve_config_path, save_config_atomic,
 };
+use zenrpc::logging::RotatingFileWriter;
 
 #[test]
 fn resolve_config_path_prefers_cli_override_over_portable_and_os_dir() {
@@ -319,4 +321,31 @@ fn exclude_processes_and_private_status_text_normalize_safely() {
     .normalized();
     assert!(long_vi_cfg.private_status_text.len() <= 128);
     assert_eq!(long_vi_cfg.private_status_text, "đ".repeat(64));
+}
+
+#[test]
+fn rotating_file_writer_rotates_on_byte_limit_and_caps_backup_count() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut writer =
+        RotatingFileWriter::open(dir.path(), "zenrpc.log", 32, 2).expect("open rotating writer");
+
+    for i in 0..6 {
+        writeln!(writer, "entry-{i:02}-payload-bytes").expect("write log line");
+    }
+    writer.flush().expect("flush");
+
+    assert!(dir.path().join("zenrpc.log").is_file());
+    assert!(dir.path().join("zenrpc.log.1").is_file());
+    assert!(dir.path().join("zenrpc.log.2").is_file());
+    assert!(!dir.path().join("zenrpc.log.3").exists());
+}
+
+#[test]
+fn log_to_file_defaults_false_and_logs_dir_is_sibling_to_config() {
+    let cfg = AppConfig::default();
+    assert!(!cfg.log_to_file);
+    assert_eq!(
+        logs_dir_for_config(Path::new("C:/ZenRPC/config.json")),
+        PathBuf::from("C:/ZenRPC/logs")
+    );
 }

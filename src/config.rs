@@ -62,6 +62,8 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub start_on_login: bool,
+    #[serde(default)]
+    pub log_to_file: bool,
     #[serde(
         default = "default_private_status_text",
         deserialize_with = "deserialize_private_status_text"
@@ -186,6 +188,7 @@ impl Default for AppConfig {
             clear_on_idle: true,
             minimize_to_tray: true,
             start_on_login: false,
+            log_to_file: false,
             private_status_text: default_private_status_text(),
             exclude_processes: Vec::new(),
             custom_mappings: BTreeMap::new(),
@@ -290,6 +293,14 @@ pub fn icons_dir_for_config(config_path: &Path) -> PathBuf {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("icons")
+}
+
+/// Returns the rotating log directory sibling to the resolved config file.
+pub fn logs_dir_for_config(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("logs")
 }
 
 /// Loads `config.json` from disk, creating a minimal file if missing.

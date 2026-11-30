@@ -7,6 +7,7 @@ pub mod config;
 pub mod detector;
 pub mod engine;
 pub mod gui;
+pub mod logging;
 pub mod mappings;
 pub mod platform;
 pub mod rpc;

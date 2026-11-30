@@ -326,7 +326,7 @@ impl SettingsForm {
             start_on_login: self.start_on_login,
             private_status_text,
             exclude_processes,
-            custom_mappings: base.custom_mappings.clone(),
+            ..base.clone()
         })
     }
 
