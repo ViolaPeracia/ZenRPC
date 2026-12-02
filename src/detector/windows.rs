@@ -14,7 +14,7 @@ use windows::core::{BOOL, PWSTR};
 
 use super::{
     ActiveWindow, WindowDetector, compute_idle_secs_from_ticks, decode_utf16_lossy,
-    extract_executable_name, normalize_window_title,
+    extract_executable_name, is_ignored_windows_shell, normalize_window_title,
 };
 
 /// Upper bound on UTF-16 code units read from a window title to guard against
@@ -120,17 +120,9 @@ unsafe extern "system" fn uwp_child_enum_proc(child_hwnd: HWND, lparam: LPARAM) 
 
     state.first_distinct_pid.get_or_insert(child_pid);
 
-    let mut class_buf = [0u16; 64];
-    // SAFETY: `class_buf` is a live mutable UTF-16 slice passed to `GetClassNameW`.
-    let copied = unsafe { GetClassNameW(child_hwnd, &mut class_buf) };
-    if let Ok(len) = usize::try_from(copied)
-        && len > 0
-    {
-        let used = len.min(class_buf.len());
-        if decode_utf16_lossy(&class_buf[..used]) == "Windows.UI.Core.CoreWindow" {
-            state.core_window_pid = Some(child_pid);
-            return BOOL::from(false);
-        }
+    if read_window_class(child_hwnd) == "Windows.UI.Core.CoreWindow" {
+        state.core_window_pid = Some(child_pid);
+        return BOOL::from(false);
     }
 
     BOOL::from(true)
@@ -166,6 +158,10 @@ fn window_from_hwnd(hwnd: HWND) -> Option<ActiveWindow> {
         pid = child_pid;
         process_name = child_name;
     }
+    let class_name = read_window_class(hwnd);
+    if is_ignored_windows_shell(&process_name, &class_name) {
+        return None;
+    }
     let title = read_window_title(hwnd);
 
     Some(ActiveWindow {
@@ -173,6 +169,28 @@ fn window_from_hwnd(hwnd: HWND) -> Option<ActiveWindow> {
         process_name,
         title,
     })
+}
+
+fn read_window_class(hwnd: HWND) -> String {
+    if hwnd.is_invalid() {
+        return String::new();
+    }
+
+    // Per Win32 WNDCLASSEXW documentation, the maximum class name length is 256 UTF-16 code units.
+    let mut class_buf = [0u16; 256];
+    // SAFETY: `hwnd` is non-null and `class_buf` is a live mutable UTF-16 slice.
+    // `GetClassNameW` writes at most `class_buf.len()` code units (including NUL)
+    // and returns the number of code units copied excluding NUL, or 0 on error.
+    let copied = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+    let Ok(len) = usize::try_from(copied) else {
+        return String::new();
+    };
+    if len == 0 {
+        return String::new();
+    }
+
+    let used = len.min(class_buf.len());
+    decode_utf16_lossy(&class_buf[..used])
 }
 
 fn read_window_pid(hwnd: HWND) -> Option<u32> {
@@ -275,6 +293,7 @@ mod tests {
     fn null_hwnd_returns_none_and_empty_title() {
         let null_hwnd = HWND(std::ptr::null_mut());
         assert_eq!(read_window_pid(null_hwnd), None);
+        assert_eq!(read_window_class(null_hwnd), "");
         assert_eq!(read_window_title(null_hwnd), "");
         assert_eq!(window_from_hwnd(null_hwnd), None);
     }

@@ -78,6 +78,49 @@ pub fn extract_executable_name(full_path: &str) -> Option<String> {
     }
 }
 
+/// Windows shell host processes that represent desktop/taskbar/search/lock-screen
+/// chrome rather than user applications.
+const IGNORED_WINDOWS_SHELL_PROCESSES: &[&str] = &[
+    "explorer.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "lockapp.exe",
+    "textinputhost.exe",
+];
+
+/// Win32 window classes belonging to Windows shell overlays (desktop, taskbar,
+/// system tray overflow, Alt+Tab switcher, and foreground staging).
+const IGNORED_WINDOWS_SHELL_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "MultitaskingViewFrame",
+    "XamlExplorerHostIslandWindow",
+    "ForegroundStaging",
+    "TaskListThumbnailWnd",
+];
+
+/// Returns `true` when `(process_name, class_name)` identifies Windows desktop or
+/// shell chrome (`explorer.exe`, Start/Search/Lock/Task Switching overlays) that
+/// should be ignored rather than broadcast as a Discord activity.
+pub fn is_ignored_windows_shell(process_name: &str, class_name: &str) -> bool {
+    let proc_trimmed = process_name.trim();
+    if IGNORED_WINDOWS_SHELL_PROCESSES
+        .iter()
+        .any(|ignored| proc_trimmed.eq_ignore_ascii_case(ignored))
+    {
+        return true;
+    }
+
+    let class_trimmed = class_name.trim();
+    IGNORED_WINDOWS_SHELL_CLASSES.contains(&class_trimmed)
+}
+
 #[cfg(not(windows))]
 struct NoopDetector;
 

@@ -38,8 +38,8 @@ mod tests {
         }
 
         assert_eq!(
-            rule_count, 151,
-            "expected 151 built-in mapping rules in data/default_mappings.json"
+            rule_count, 150,
+            "expected 150 built-in mapping rules in data/default_mappings.json"
         );
         assert_eq!(
             icons.len(),

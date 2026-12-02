@@ -1,6 +1,6 @@
 use zenrpc::detector::{
     ActiveWindow, WindowDetector, compute_idle_secs_from_ticks, decode_utf16_lossy,
-    default_detector, extract_executable_name, normalize_window_title,
+    default_detector, extract_executable_name, is_ignored_windows_shell, normalize_window_title,
 };
 
 #[test]
@@ -157,4 +157,43 @@ fn idle_tick_calculation_handles_normal_and_u32_wraparound() {
     let now_wrapped = u64::from(u32::MAX) + 5_001;
     let last_input = u32::MAX - 5_000;
     assert_eq!(compute_idle_secs_from_ticks(now_wrapped, last_input), 10);
+}
+
+#[test]
+fn windows_shell_chrome_and_explorer_are_ignored_while_real_apps_pass() {
+    for (proc_name, class_name) in [
+        ("explorer.exe", "CabinetWClass"),
+        ("Explorer.EXE", "XamlExplorerHostIslandWindow"),
+        ("explorer.exe", "MultitaskingViewFrame"),
+        ("explorer.exe", "Progman"),
+        ("explorer.exe", "WorkerW"),
+        ("explorer.exe", "Shell_TrayWnd"),
+        ("ShellExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+        ("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+        ("SearchHost.exe", "Windows.UI.Core.CoreWindow"),
+        ("SearchApp.exe", "Windows.UI.Core.CoreWindow"),
+        ("LockApp.exe", "Windows.UI.Core.CoreWindow"),
+        ("TextInputHost.exe", "Windows.UI.Core.CoreWindow"),
+        ("AnyHost.exe", "Shell_SecondaryTrayWnd"),
+        ("AnyHost.exe", "NotifyIconOverflowWindow"),
+        ("AnyHost.exe", "TopLevelWindowForOverflowXamlIsland"),
+        ("AnyHost.exe", "ForegroundStaging"),
+        ("AnyHost.exe", "TaskListThumbnailWnd"),
+    ] {
+        assert!(
+            is_ignored_windows_shell(proc_name, class_name),
+            "expected ({proc_name}, {class_name}) to be ignored"
+        );
+    }
+
+    for (proc_name, class_name) in [
+        ("Code.exe", "Chrome_WidgetWin_1"),
+        ("firefox.exe", "MozillaWindowClass"),
+        ("CalculatorApp.exe", "ApplicationFrameWindow"),
+    ] {
+        assert!(
+            !is_ignored_windows_shell(proc_name, class_name),
+            "expected ({proc_name}, {class_name}) to remain tracked"
+        );
+    }
 }

@@ -69,11 +69,6 @@
     "icon": "notepad",
     "detail": "Writing"
   },
-  "explorer.exe": {
-    "name": "File Explorer",
-    "icon": "explorer",
-    "detail": "Viewing files"
-  },
   "nautilus": {
     "name": "Files",
     "icon": "explorer",
