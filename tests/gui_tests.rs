@@ -33,16 +33,18 @@ fn create_valid_test_png(path: &Path) {
 }
 
 #[test]
-fn embedded_icons_cover_all_59_art_assets() {
+fn embedded_icons_cover_all_89_art_assets() {
     assert_eq!(
         EMBEDDED_ICON_KEYS.len(),
-        59,
-        "expected exactly 59 embedded built-in icons"
+        89,
+        "expected exactly 89 embedded built-in icons"
     );
 
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets")
         .join("art_assets");
+    let sources_md = fs::read_to_string(assets_dir.join("SOURCES.md"))
+        .expect("assets/art_assets/SOURCES.md should be readable");
     let mut disk_keys = BTreeSet::new();
     for entry in fs::read_dir(&assets_dir).expect("assets/art_assets should be readable") {
         let path = entry.expect("dir entry").path();
@@ -68,6 +70,22 @@ fn embedded_icons_cover_all_59_art_assets() {
         assert!(
             bytes.starts_with(&PNG_MAGIC),
             "embedded asset '{key}' must have valid PNG magic bytes"
+        );
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .unwrap_or_else(|e| panic!("embedded asset '{key}' failed to decode as PNG: {e}"));
+        assert_eq!(
+            (img.width(), img.height()),
+            (512, 512),
+            "embedded asset '{key}.png' must be 512x512"
+        );
+        assert_eq!(
+            img.color(),
+            image::ColorType::Rgba8,
+            "embedded asset '{key}.png' must be RGBA8"
+        );
+        assert!(
+            sources_md.contains(&format!("| `{key}` |")),
+            "assets/art_assets/SOURCES.md is missing attribution row for '{key}'"
         );
     }
 }

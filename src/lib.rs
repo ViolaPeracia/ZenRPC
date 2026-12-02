@@ -38,13 +38,13 @@ mod tests {
         }
 
         assert_eq!(
-            rule_count, 150,
-            "expected 150 built-in mapping rules in data/default_mappings.json"
+            rule_count, 170,
+            "expected 170 built-in mapping rules in data/default_mappings.json"
         );
         assert_eq!(
             icons.len(),
-            59,
-            "expected 59 unique Discord icon keys in data/default_mappings.json"
+            71,
+            "expected 71 unique Discord icon keys in data/default_mappings.json"
         );
 
         let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))

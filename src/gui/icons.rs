@@ -2,7 +2,7 @@
 //!
 //! Resolution order:
 //! 1. User local icons directory (`<config_dir>/icons/<sanitized_key>.png`)
-//! 2. All 59 built-in PNGs embedded at compile time from `assets/art_assets/`
+//! 2. All 89 built-in PNGs embedded at compile time from `assets/art_assets/`
 //! 3. Clean generated rounded monogram badge (1–2 uppercase initials on muted surface)
 
 use std::collections::HashMap;
@@ -31,7 +31,7 @@ const MAX_TEXTURE_SIDE: u32 = 144;
 
 macro_rules! define_embedded_icons {
     ($($key:literal),* $(,)?) => {
-        /// Complete list of all 59 built-in art asset keys embedded into `zenrpc.exe`.
+        /// Complete list of all 89 built-in art asset keys embedded into `zenrpc.exe`.
         pub const EMBEDDED_ICON_KEYS: &[&str] = &[$($key),*];
 
         /// Returns the compiled PNG bytes for a built-in icon key (case-insensitive).
@@ -52,35 +52,54 @@ macro_rules! define_embedded_icons {
 }
 
 define_embedded_icons!(
+    "aftereffects",
     "alacritty",
+    "antigravity",
     "arc",
     "audacity",
+    "bilibili",
     "blender",
     "brave",
+    "calculator",
+    "canva",
+    "capcut",
+    "chatgpt",
     "chrome",
     "chromium",
+    "claude",
     "cursor",
+    "davinci",
     "discord",
+    "docker",
     "dolphin",
     "edge",
     "emacs",
+    "epicgames",
     "epiphany",
     "evince",
     "excel",
     "explorer",
+    "facebook",
     "figma",
     "firefox",
     "geany",
     "gimp",
+    "github",
+    "gmail",
+    "googledocs",
     "idea",
     "inkscape",
     "kate",
     "kdenlive",
     "kitty",
     "krita",
+    "leetcode",
     "libreoffice",
+    "mal",
+    "messenger",
     "mpv",
     "neovim",
+    "netflix",
     "notepad",
     "notion",
     "obs",
@@ -89,28 +108,39 @@ define_embedded_icons!(
     "opera",
     "orca",
     "photoshop",
+    "postman",
     "powerpoint",
+    "premiere",
     "pycharm",
+    "reddit",
     "rider",
+    "riot",
     "slack",
+    "soundcloud",
     "spotify",
+    "stackoverflow",
     "steam",
     "sublime",
     "teams",
     "telegram",
     "terminal",
     "tor",
+    "twitch",
     "visualstudio",
     "vivaldi",
     "vlc",
     "vscode",
     "webstorm",
     "wezterm",
+    "whatsapp",
     "windsurf",
     "word",
+    "x",
+    "youtube",
     "zalo",
     "zed",
     "zen",
+    "zoom",
 );
 
 /// Resolved icon source selected by the 3-tier lookup.

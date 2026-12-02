@@ -7,13 +7,13 @@ use zenrpc::config::{AppMapping, TitleRule};
 use zenrpc::mappings::{MappingCatalog, ResolvedApp, sanitize_icon_key};
 
 #[test]
-fn embedded_catalog_parses_all_150_rules_and_all_59_pngs_are_512x512_rgba() {
+fn embedded_catalog_parses_all_170_rules_and_all_71_pngs_are_512x512_rgba() {
     let catalog = MappingCatalog::new(&BTreeMap::new());
     let defaults = catalog.builtin_defaults();
     assert_eq!(
         defaults.len(),
-        150,
-        "expected 150 built-in rules parsed from data/default_mappings.json"
+        170,
+        "expected 170 built-in rules parsed from data/default_mappings.json"
     );
 
     let icons: BTreeSet<&str> = defaults
@@ -21,7 +21,7 @@ fn embedded_catalog_parses_all_150_rules_and_all_59_pngs_are_512x512_rgba() {
         .map(|m| m.icon.as_str())
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(icons.len(), 59, "expected 59 unique built-in icon keys");
+    assert_eq!(icons.len(), 71, "expected 71 unique built-in icon keys");
 
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets")
