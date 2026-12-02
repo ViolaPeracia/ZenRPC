@@ -20,8 +20,9 @@ ZenRPC/
 ├── Cargo.toml                  # Single crate, strict Clippy lints, stripped LTO release profile
 ├── build.rs                    # Embeds Windows icon resource (assets/logo/zenrpc.ico) into zenrpc.exe
 ├── rust-toolchain.toml         # Stable Rust + rustfmt + clippy
-├── data/default_mappings.json  # Single source of truth for all 151 built-in process rules
-├── assets/art_assets/          # 59x 512x512 RGBA PNGs for Discord Developer Portal & embedded preview
+├── data/default_mappings.json     # Single source of truth for all 170 built-in process rules
+├── data/default_title_rules.json  # 24 privacy-safe built-in browser title rules
+├── assets/art_assets/             # 89x 512x512 RGBA PNGs for Discord Developer Portal & embedded preview
 ├── assets/fonts/               # Bundled Vietnamese-capable sans-serif font (added in R3.2)
 ├── assets/logo/                # ZenRPC brand mark (zenrpc-icon.svg, zenrpc-icon.png, zenrpc.ico)
 ├── assets/readme/              # GitHub README hero SVG (hero.svg)
@@ -39,13 +40,13 @@ ZenRPC/
     ├── engine.rs               # Actor PresenceEngine, EngineCommand, EngineSnapshot (R1.3)
     ├── detector/
     │   ├── mod.rs              # WindowDetector trait + ActiveWindow { pid, process_name, title } (R2.1)
-    │   └── windows.rs          # Native Win32 detector via `windows` crate (R2.1)
+    │   └── windows.rs          # Native Win32 detector + shell/explorer.exe filtering (R2.1, v1.1)
     ├── platform.rs             # Single-instance guard, Win32 focus, HKCU autostart, open path (R3.1)
     ├── tray.rs                 # System tray (Blurple/Red icon, channel menu) (R3.1)
     └── gui/                    # Native eframe/egui dashboard (R3.2)
         ├── mod.rs              # eframe App root, hide/restore, channel polling
-        ├── theme.rs            # Custom matte dark Visuals, spacing, color & font tokens
-        ├── icons.rs            # 3-tier preview icons: user icons/ -> embedded PNGs -> monogram
+        ├── theme.rs            # Custom matte dark Visuals, spacing/color tokens, runtime Win CJK fallbacks
+        ├── icons.rs            # 3-tier preview icons + 1-click art asset export (discord_art_assets/)
         ├── dashboard.rs        # Live Discord Presence Card + calm action bar
         ├── mappings.rs         # Debounced search, filter, paginated table, Add/Edit modal
         └── settings.rs         # Hairline-separated settings sections + folder links

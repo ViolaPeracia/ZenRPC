@@ -1,4 +1,4 @@
-# Developer Guide — ZenRPC (`v1.0.0-rust`)
+# Developer Guide — ZenRPC (`v1.1.0`)
 
 A concise reference for building, testing, and extending ZenRPC in Rust.
 
@@ -28,7 +28,7 @@ cargo fmt --all -- --check
 # Strict lint gate (matches CI)
 cargo clippy --all-targets -- -D warnings
 
-# Run all 70 offline tests (no Discord or display required)
+# Run all offline tests (no Discord or display required)
 cargo test --all-targets
 
 # Run debug build
@@ -42,7 +42,7 @@ cargo build --release
 
 ## 3. Branching & Release Workflow
 
-- `main`: Active Rust stable baseline (`v1.0.0-rust`, merged from `v1-rust` via PR `#32`). Branch new features and fixes from `main`.
+- `main`: Active Rust stable baseline (`v1.0.0-rust`, merged from `v1-rust` via PR `#32`). Branch new features and fixes from `main`. CI runs strictly on `windows-latest` for `main` and `v*` branches.
 - `legacy/python` (and tag `v0.2.1-python`): Archived read-only backup of the Python implementation.
 - `v1-rust`: Historical Rust migration branch (`R0`–`R4`), merged into `main` and tagged `v1.0.0-rust`.
 
@@ -60,7 +60,7 @@ Whenever updating `assets/logo/zenrpc-icon.svg`, regenerate `zenrpc-icon.png` an
 
 ## 5. Adding a Built-In Application Mapping
 
-1. Edit `data/default_mappings.json` (single source of truth embedded at compile time):
+1. Edit `data/default_mappings.json` (170 desktop process rules) or `data/default_title_rules.json` (24 privacy-safe browser title rules), both embedded at compile time:
    ```json
    "my_app.exe": {
      "name": "My App",
@@ -68,7 +68,7 @@ Whenever updating `assets/logo/zenrpc-icon.svg`, regenerate `zenrpc-icon.png` an
      "detail": "Working"
    }
    ```
-2. Place a 512×512 RGBA PNG at `assets/art_assets/myapp.png` and document its source/license in `assets/art_assets/SOURCES.md`.
+2. Place a 512×512 RGBA PNG at `assets/art_assets/myapp.png` (currently 89 PNGs) and document its source/license in `assets/art_assets/SOURCES.md`. Release builds also bundle `assets/art_assets/*.png` and `SOURCES.md` into `zenrpc-art-assets.zip`, and Settings provides **Export art assets** for 1-click extraction.
 3. Update the rule/icon count assertions in `src/lib.rs`, `tests/mappings_tests.rs`, and `tests/gui_tests.rs`, then verify:
    ```powershell
    cargo test --all-targets

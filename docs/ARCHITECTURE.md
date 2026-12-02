@@ -53,27 +53,29 @@ Safety guarantees:
 ## 3. Application Matching & 3-Tier Preview Icons (`src/mappings.rs`, `src/gui/icons.rs`)
 
 ### Process & Title Resolution Priority
-1. User `title_rules` (first rule where normalized process or `*` matches and `title_contains` matches case-insensitively).
-2. User `custom_mappings` (case-insensitive, `.exe`-stripped).
-3. Built-in embedded catalog (`data/default_mappings.json`, 151 rules across 59 icon keys).
-4. Prefix fallbacks (`gimp-`/`gimp_`, `discordptb`/`discord-ptb`).
-5. Unrecognized fallback: `Using <clean_proc>` with no `large_image`.
+1. User `title_rules` (first rule where normalized process, `"browser"` alias, or `"*"` matches and `title_contains` matches case-insensitively).
+2. Built-in privacy-safe browser title rules (`data/default_title_rules.json`, 24 rules, active when `use_builtin_title_rules` is `true`; inherits `hide_title` from any matching user `custom_mappings` browser entry).
+3. User `custom_mappings` (case-insensitive, `.exe`-stripped).
+4. Built-in embedded catalog (`data/default_mappings.json`, 170 rules across 89 embedded icon keys).
+5. Prefix fallbacks (`gimp-`/`gimp_`, `discordptb`/`discord-ptb`).
+6. Unrecognized fallback: `Using <clean_proc>` with no `large_image`.
 
 Each resolved app carries `hide_title`, `activity_type` (`playing`, `listening`, `watching`, `competing`), optional `small_image`/`small_text`, and up to 2 validated `https://` buttons. In the Mappings UI, cross-platform duplicate stems (such as `firefox` and `firefox.exe`) collapse to one host-OS row, and saving a mapping identical to a built-in default leaves `custom_mappings` clean.
 
 ### 3-Tier Local Preview Icon Pipeline
 Discord renders Rich Presence icons from the user's Discord Developer Portal using the `icon_key` string. For the local ZenRPC dashboard preview:
 1. **User icons folder:** `<config_dir>/icons/<sanitized_key>.png` (imported via **Import PNG** or placed manually). Keys are restricted to `[a-zA-Z0-9_-]`; files are checked for PNG magic bytes, `<= 4 MB` size, and `1..=4096` IHDR dimensions **before** pixel decoding.
-2. **Embedded built-in PNGs:** All 59 icons from `assets/art_assets/` compiled into `zenrpc.exe`.
+2. **Embedded built-in PNGs:** All 89 icons from `assets/art_assets/` compiled into `zenrpc.exe`. Users can also click **Export art assets** in Settings to write all 89 PNGs to `<config_dir>/discord_art_assets/` (or download `zenrpc-art-assets.zip` from GitHub Releases) for Discord Developer Portal upload.
 3. **Generated monogram tile:** Rounded initials badge when no PNG is present (and the bundled ZenRPC logo `assets/logo/zenrpc-icon.png` on the First Run card).
 
 Decoded textures are cached in `IconStore` so repaints do not `stat()` the filesystem each frame.
 
 ---
 
-## 4. Platform Detection, Branding & Launch Modes (`src/detector/`, `src/platform.rs`, `build.rs`)
+## 4. Platform Detection, Fonts, Branding & Launch Modes (`src/detector/`, `src/gui/theme.rs`, `src/platform.rs`, `build.rs`)
 
-- **Windows detector (`src/detector/windows.rs`):** Uses the `windows` crate (`GetForegroundWindow`, `GetWindowTextW`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageNameW`), resolves UWP / Store apps hosted under `ApplicationFrameHost.exe` via `EnumChildWindows` + `GetClassNameW`, and computes AFK duration via `GetLastInputInfo` + `GetTickCount64` with wraparound-safe 32-bit subtraction.
+- **Windows detector (`src/detector/windows.rs`):** Uses the `windows` crate (`GetForegroundWindow`, `GetWindowTextW`, `GetWindowThreadProcessId`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageNameW`), resolves UWP / Store apps hosted under `ApplicationFrameHost.exe` via `EnumChildWindows` + `GetClassNameW`, filters out Windows desktop/shell chrome (`explorer.exe`, `ShellExperienceHost.exe`, `StartMenuExperienceHost.exe`, `SearchHost.exe`, `LockApp.exe`, `TextInputHost.exe`, and shell classes like `Progman`, `WorkerW`, `Shell_TrayWnd`, `MultitaskingViewFrame`, `XamlExplorerHostIslandWindow`) via `is_ignored_windows_shell` so Alt+Tab and desktop focus never pollute Discord or mask `clear_on_idle`, and computes AFK duration via `GetLastInputInfo` + `GetTickCount64` with wraparound-safe 32-bit subtraction.
+- **Runtime CJK & symbol fallback fonts (`src/gui/theme.rs`):** Loads bundled Be Vietnam Pro (Regular + SemiBold) for Latin/Vietnamese, then appends existing Windows system fonts from `%WINDIR%\Fonts\` (`YuGothR.ttc`/`msyh.ttc`/`simsun.ttc`, `malgun.ttf`, `seguisym.ttf`, `seguiemj.ttf`) at runtime in GUI mode with zero binary size increase and zero `--tray`/`--headless` RAM impact.
 - **Lock-to-self & idle guard:** Focusing `zenrpc.exe` keeps the currently tracked app without reviving a previously cleared idle or blacklisted app; `ToggleLock` locks onto `last_non_self` rather than `zenrpc.exe` and skips blacklisted processes.
 - **Windows release subsystem & embedded icon:** Release builds use `windows_subsystem = "windows"` and embed `assets/logo/zenrpc.ico` via `build.rs` (`winresource`). `--minimized` enforces hidden startup via `platform::hide_own_window`, and waking restores/focuses via `platform::restore_and_focus_own_window`.
 - **Unified single-instance guard:** Enforced across all four launch modes (`Gui`, `Minimized`, `Tray`, `Headless`) per canonicalized config path via a Windows named mutex and optional GUI wake event.
