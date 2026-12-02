@@ -1,6 +1,7 @@
 use zenrpc::detector::{
-    ActiveWindow, WindowDetector, compute_idle_secs_from_ticks, decode_utf16_lossy,
-    default_detector, extract_executable_name, is_ignored_windows_shell, normalize_window_title,
+    ActiveWindow, WindowDetector, WindowsShellKind, classify_windows_shell,
+    compute_idle_secs_from_ticks, decode_utf16_lossy, default_detector, extract_executable_name,
+    is_ignored_windows_shell, normalize_window_title,
 };
 
 #[test]
@@ -196,4 +197,39 @@ fn windows_shell_chrome_and_explorer_are_ignored_while_real_apps_pass() {
             "expected ({proc_name}, {class_name}) to remain tracked"
         );
     }
+}
+
+#[test]
+fn windows_shell_classification_separates_desktop_and_lock_from_transient_chrome() {
+    for (proc_name, class_name) in [
+        ("explorer.exe", "Progman"),
+        ("explorer.exe", "WorkerW"),
+        ("LockApp.exe", "Windows.UI.Core.CoreWindow"),
+    ] {
+        assert_eq!(
+            classify_windows_shell(proc_name, class_name),
+            WindowsShellKind::DesktopOrLock,
+            "expected ({proc_name}, {class_name}) to classify as DesktopOrLock"
+        );
+    }
+
+    for (proc_name, class_name) in [
+        ("explorer.exe", "XamlExplorerHostIslandWindow"),
+        ("explorer.exe", "MultitaskingViewFrame"),
+        ("explorer.exe", "CabinetWClass"),
+        ("explorer.exe", "Shell_TrayWnd"),
+        ("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"),
+        ("SearchHost.exe", "Windows.UI.Core.CoreWindow"),
+    ] {
+        assert_eq!(
+            classify_windows_shell(proc_name, class_name),
+            WindowsShellKind::TransientChrome,
+            "expected ({proc_name}, {class_name}) to classify as TransientChrome"
+        );
+    }
+
+    assert_eq!(
+        classify_windows_shell("Code.exe", "Chrome_WidgetWin_1"),
+        WindowsShellKind::App
+    );
 }

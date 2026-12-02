@@ -92,12 +92,14 @@
   "vlc.exe": {
     "name": "VLC Media Player",
     "icon": "vlc",
-    "detail": "Watching video"
+    "detail": "Watching video",
+    "activity_type": "watching"
   },
   "vlc": {
     "name": "VLC Media Player",
     "icon": "vlc",
-    "detail": "Watching video"
+    "detail": "Watching video",
+    "activity_type": "watching"
   },
   "spotify.exe": {
     "name": "Spotify",
@@ -677,7 +679,8 @@
   "mpv": {
     "name": "mpv",
     "icon": "mpv",
-    "detail": "Watching video"
+    "detail": "Watching video",
+    "activity_type": "watching"
   },
   "audacity": {
     "name": "Audacity",

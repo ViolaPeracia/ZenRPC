@@ -10,7 +10,7 @@ use zenrpc::config::{
     AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, PLACEHOLDER_CLIENT_ID,
     PresenceActivityType, PresenceButton, TitleRule,
 };
-use zenrpc::detector::{ActiveWindow, WindowDetector};
+use zenrpc::detector::{ActiveWindow, ForegroundWindow, WindowDetector};
 use zenrpc::engine::{
     ConnectionStatus, EngineCommand, LOCAL_POLL_INTERVAL_SECS, ManualStatus, PresenceEngine,
     spawn_engine, truncate_utf8,
@@ -1903,4 +1903,128 @@ fn builtin_title_rules_reset_timer_across_web_apps_and_hide_sensitive_titles() {
     assert_eq!(snap4.app_name.as_deref(), Some("Firefox"));
     assert_eq!(snap4.icon_key.as_deref(), Some("firefox"));
     assert_eq!(snap4.activity_type, PresenceActivityType::Playing);
+}
+
+#[test]
+fn transient_shell_overlay_holds_active_app_while_desktop_clears_when_clear_on_idle() {
+    struct ForegroundMockDetector {
+        state: Arc<Mutex<ForegroundWindow>>,
+        idle: Arc<Mutex<Option<u64>>>,
+    }
+
+    impl WindowDetector for ForegroundMockDetector {
+        fn active_window(&mut self) -> Option<ActiveWindow> {
+            match self.poll_foreground() {
+                ForegroundWindow::Active(win) => Some(win),
+                ForegroundWindow::TransientShell | ForegroundWindow::None => None,
+            }
+        }
+
+        fn poll_foreground(&mut self) -> ForegroundWindow {
+            self.state.lock().expect("foreground lock").clone()
+        }
+
+        fn idle_secs(&mut self) -> Option<u64> {
+            *self.idle.lock().expect("idle lock")
+        }
+    }
+
+    let fg_slot = Arc::new(Mutex::new(ForegroundWindow::Active(ActiveWindow {
+        pid: 9601,
+        process_name: "firefox.exe".to_string(),
+        title: "Snowpoint Lounge - YouTube".to_string(),
+    })));
+    let idle_slot = Arc::new(Mutex::new(Some(0)));
+    let detector = ForegroundMockDetector {
+        state: Arc::clone(&fg_slot),
+        idle: Arc::clone(&idle_slot),
+    };
+    let (rpc, rpc_state) = MockRpc::new();
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.clear_on_idle = true;
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // 1. Track YouTube at t = 1000.
+    engine.tick_at(1_000);
+    assert_eq!(engine.snapshot().app_name.as_deref(), Some("YouTube"));
+    assert_eq!(engine.snapshot().session_start_unix, Some(1_000));
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 0);
+
+    // 2. User opens Alt+Tab / Taskbar / Explorer -> must hold YouTube and preserve timer.
+    *fg_slot.lock().expect("lock") = ForegroundWindow::TransientShell;
+    engine.tick_at(1_010);
+    let during_alt_tab = engine.snapshot();
+    assert_eq!(during_alt_tab.app_name.as_deref(), Some("YouTube"));
+    assert_eq!(during_alt_tab.session_start_unix, Some(1_000));
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 0);
+
+    // 3. Minimizing all windows to Desktop -> clears presence when clear_on_idle is true.
+    *fg_slot.lock().expect("lock") = ForegroundWindow::None;
+    engine.tick_at(1_020);
+    assert_eq!(engine.snapshot().app_name, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
+
+    // 4. Subsequent TransientShell must NOT revive the already-cleared app.
+    *fg_slot.lock().expect("lock") = ForegroundWindow::TransientShell;
+    engine.tick_at(1_030);
+    assert_eq!(engine.snapshot().app_name, None);
+}
+
+#[test]
+fn watching_media_exempt_from_idle_timeout_while_playing_apps_clear() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot, idle_slot) = MockDetector::new_with_idle(
+        Some(ActiveWindow {
+            pid: 9701,
+            process_name: "firefox.exe".to_string(),
+            title: "Snowpoint Lounge - YouTube".to_string(),
+        }),
+        Some(0),
+    );
+
+    let mut cfg = configured_app("111111111111111111");
+    cfg.idle_timeout_secs = 60;
+
+    let mut engine = PresenceEngine::new(
+        cfg,
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // 1. Watching YouTube starts at t = 2000.
+    engine.tick_at(2_000);
+    assert_eq!(engine.snapshot().app_name.as_deref(), Some("YouTube"));
+    assert_eq!(
+        engine.snapshot().activity_type,
+        PresenceActivityType::Watching
+    );
+    assert_eq!(engine.snapshot().session_start_unix, Some(2_000));
+
+    // 2. Exceed idle_timeout_secs (120s >= 60s) while watching YouTube -> must stay live.
+    *idle_slot.lock().expect("lock") = Some(120);
+    engine.tick_at(2_120);
+    let still_watching = engine.snapshot();
+    assert_eq!(still_watching.app_name.as_deref(), Some("YouTube"));
+    assert_eq!(still_watching.session_start_unix, Some(2_000));
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 0);
+
+    // 3. Switch to GitHub (Playing) while still idle -> clears presence immediately.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 9701,
+        process_name: "firefox.exe".to_string(),
+        title: "ViolaPeracia/ZenRPC - GitHub".to_string(),
+    });
+    engine.tick_at(2_130);
+    assert_eq!(engine.snapshot().app_name, None);
+    assert_eq!(rpc_state.lock().expect("lock").clear_calls, 1);
 }

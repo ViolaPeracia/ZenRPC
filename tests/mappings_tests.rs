@@ -370,13 +370,46 @@ fn builtin_browser_title_rules_match_browsers_and_never_hijack_code_editors() {
     assert!(!gmail.is_custom);
 
     // Privacy-sensitive built-in rules take precedence over public ones when a private tab
-    // mentions a public brand (e.g., a GitHub notification email inside Gmail).
+    // mentions a public brand (e.g., a GitHub notification email inside Gmail or Discord #github).
     let (gmail_gh, _) = catalog.resolve_with_title(
         "msedge.exe",
         "[GitHub] Security alert - user@gmail.com - Gmail",
     );
     assert_eq!(gmail_gh.name, "Gmail");
     assert!(gmail_gh.hide_title);
+
+    let (discord_gh, _) =
+        catalog.resolve_with_title("firefox.exe", "Discord | #github | DevServer");
+    assert_eq!(discord_gh.name, "Discord");
+    assert!(discord_gh.hide_title);
+
+    // GitHub repos and YouTube videos mentioning Discord/Claude/ChatGPT must NOT be hijacked.
+    let (gh_discord, _) = catalog.resolve_with_title(
+        "firefox.exe",
+        "GitHub - ViolaPeracia/ZenRPC: Lightweight Rust Discord Rich Presence",
+    );
+    assert_eq!(gh_discord.name, "GitHub");
+    assert_eq!(gh_discord.icon.as_deref(), Some("github"));
+    assert!(!gh_discord.hide_title);
+
+    let (gh_claude, _) = catalog.resolve_with_title(
+        "firefox.exe",
+        "GitHub - anthropics/claude-code: Claude Code",
+    );
+    assert_eq!(gh_claude.name, "GitHub");
+
+    let (yt_mixed, _) =
+        catalog.resolve_with_title("firefox.exe", "How to use ChatGPT and Discord - YouTube");
+    assert_eq!(yt_mixed.name, "YouTube");
+    assert_eq!(yt_mixed.activity_type, PresenceActivityType::Watching);
+
+    let (messenger, _) = catalog.resolve_with_title("chrome.exe", "Messenger — Google Chrome");
+    assert_eq!(messenger.name, "Messenger");
+    assert!(messenger.hide_title);
+
+    let (facebook, _) = catalog.resolve_with_title("chrome.exe", "Facebook — Google Chrome");
+    assert_eq!(facebook.name, "Facebook");
+    assert!(facebook.hide_title);
 
     // Listening activity type for SoundCloud / Spotify Web.
     let (sc, _) = catalog.resolve_with_title("zen.exe", "Ambient Mix on SoundCloud");

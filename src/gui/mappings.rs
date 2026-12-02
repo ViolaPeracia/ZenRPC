@@ -1134,6 +1134,7 @@ impl MappingsState {
                         .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                         .show(ui, |ui| {
                             // Top built-in web rules toggle (saved immediately, honoring startup block).
+                            let builtin_rules = catalog.builtin_title_rules();
                             let mut builtin_enabled = config.use_builtin_title_rules;
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -1143,9 +1144,10 @@ impl MappingsState {
                                             .color(theme::TEXT_PRIMARY),
                                     );
                                     ui.label(
-                                        RichText::new(
-                                            "Applies privacy-safe defaults for common browser tabs.",
-                                        )
+                                        RichText::new(format!(
+                                            "Auto-detects {} common sites (YouTube, GitHub, Gmail, Discord, etc.).",
+                                            builtin_rules.len()
+                                        ))
                                         .font(theme::regular_font(11.5))
                                         .color(theme::TEXT_MUTED),
                                     );
@@ -1183,6 +1185,100 @@ impl MappingsState {
                                     }
                                 });
                             });
+
+                            ui.add_space(theme::SPACE_XS);
+                            let builtin_label = if form.show_builtin_rules {
+                                format!("Hide built-in rules ({})", builtin_rules.len())
+                            } else {
+                                format!("View built-in rules ({})", builtin_rules.len())
+                            };
+                            let effective_cfg = updated_config.as_ref().unwrap_or(config);
+                            ui.horizontal(|ui| {
+                                if theme::quiet_link_button(
+                                    ui,
+                                    &builtin_label,
+                                    theme::ACCENT_BLURPLE,
+                                )
+                                .clicked()
+                                {
+                                    form.show_builtin_rules = !form.show_builtin_rules;
+                                }
+                                if !effective_cfg.use_builtin_title_rules {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new("Disabled")
+                                                .font(theme::regular_font(11.5))
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    });
+                                }
+                            });
+
+                            if form.show_builtin_rules {
+                                ui.add_space(theme::SPACE_XS);
+                                if builtin_rules.is_empty() {
+                                    ui.label(
+                                        RichText::new("No built-in web rules loaded.")
+                                            .font(theme::regular_font(12.0))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                } else {
+                                    ScrollArea::vertical()
+                                        .id_salt("zenrpc_builtin_title_rules_list")
+                                        .max_height(116.0)
+                                        .auto_shrink([false, true])
+                                        .scroll_bar_visibility(
+                                            ScrollBarVisibility::VisibleWhenNeeded,
+                                        )
+                                        .show(ui, |ui| {
+                                            for (idx, rule) in builtin_rules.iter().enumerate() {
+                                                if idx > 0 {
+                                                    theme::hairline_divider(ui);
+                                                }
+                                                let name_text = if rule.name.trim().is_empty() {
+                                                    "—"
+                                                } else {
+                                                    rule.name.trim()
+                                                };
+                                                let summary = if rule.detail.trim().is_empty() {
+                                                    format!(
+                                                        "\"{}\"  ·  {}",
+                                                        rule.title_contains, name_text
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "\"{}\"  ·  {} — {}",
+                                                        rule.title_contains,
+                                                        name_text,
+                                                        rule.detail.trim()
+                                                    )
+                                                };
+                                                let mut job = egui::text::LayoutJob::default();
+                                                job.append(
+                                                    &summary,
+                                                    0.0,
+                                                    egui::TextFormat {
+                                                        font_id: theme::regular_font(12.0),
+                                                        color: theme::TEXT_SECONDARY,
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                                if rule.hide_title {
+                                                    job.append(
+                                                        "  (Title hidden)",
+                                                        0.0,
+                                                        egui::TextFormat {
+                                                            font_id: theme::regular_font(11.5),
+                                                            color: theme::TEXT_MUTED,
+                                                            ..Default::default()
+                                                        },
+                                                    );
+                                                }
+                                                ui.add(Label::new(job).truncate());
+                                            }
+                                        });
+                                }
+                            }
 
                             ui.add_space(theme::SPACE_SM);
                             theme::hairline_divider(ui);
@@ -1290,105 +1386,6 @@ impl MappingsState {
                                             }
                                         }
                                     }
-                                }
-                            }
-
-                            ui.add_space(theme::SPACE_SM);
-                            theme::hairline_divider(ui);
-                            ui.add_space(theme::SPACE_SM);
-
-                            // Flat collapsible read-only built-in web rules section.
-                            let builtin_rules = catalog.builtin_title_rules();
-                            let builtin_label = if form.show_builtin_rules {
-                                format!("Hide built-in web rules ({})", builtin_rules.len())
-                            } else {
-                                format!("Built-in web rules ({})", builtin_rules.len())
-                            };
-                            let effective_cfg = updated_config.as_ref().unwrap_or(config);
-                            ui.horizontal(|ui| {
-                                if theme::quiet_link_button(
-                                    ui,
-                                    &builtin_label,
-                                    theme::TEXT_SECONDARY,
-                                )
-                                .clicked()
-                                {
-                                    form.show_builtin_rules = !form.show_builtin_rules;
-                                }
-                                if !effective_cfg.use_builtin_title_rules {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new("Disabled")
-                                                .font(theme::regular_font(11.5))
-                                                .color(theme::TEXT_MUTED),
-                                        );
-                                    });
-                                }
-                            });
-
-                            if form.show_builtin_rules {
-                                ui.add_space(theme::SPACE_XS);
-                                if builtin_rules.is_empty() {
-                                    ui.label(
-                                        RichText::new("No built-in web rules loaded.")
-                                            .font(theme::regular_font(12.0))
-                                            .color(theme::TEXT_MUTED),
-                                    );
-                                } else {
-                                    ScrollArea::vertical()
-                                        .id_salt("zenrpc_builtin_title_rules_list")
-                                        .max_height(116.0)
-                                        .auto_shrink([false, true])
-                                        .scroll_bar_visibility(
-                                            ScrollBarVisibility::VisibleWhenNeeded,
-                                        )
-                                        .show(ui, |ui| {
-                                            for (idx, rule) in builtin_rules.iter().enumerate() {
-                                                if idx > 0 {
-                                                    theme::hairline_divider(ui);
-                                                }
-                                                let name_text = if rule.name.trim().is_empty() {
-                                                    "—"
-                                                } else {
-                                                    rule.name.trim()
-                                                };
-                                                let summary = if rule.detail.trim().is_empty() {
-                                                    format!(
-                                                        "\"{}\"  ·  {}",
-                                                        rule.title_contains, name_text
-                                                    )
-                                                } else {
-                                                    format!(
-                                                        "\"{}\"  ·  {} — {}",
-                                                        rule.title_contains,
-                                                        name_text,
-                                                        rule.detail.trim()
-                                                    )
-                                                };
-                                                let mut job = egui::text::LayoutJob::default();
-                                                job.append(
-                                                    &summary,
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: theme::regular_font(12.0),
-                                                        color: theme::TEXT_SECONDARY,
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                                if rule.hide_title {
-                                                    job.append(
-                                                        "  (Title hidden)",
-                                                        0.0,
-                                                        egui::TextFormat {
-                                                            font_id: theme::regular_font(11.5),
-                                                            color: theme::TEXT_MUTED,
-                                                            ..Default::default()
-                                                        },
-                                                    );
-                                                }
-                                                ui.add(Label::new(job).truncate());
-                                            }
-                                        });
                                 }
                             }
 

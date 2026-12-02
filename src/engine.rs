@@ -10,7 +10,7 @@ use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 use crate::config::{
     AppConfig, PresenceActivityType, PresenceButton, load_config, sanitize_presence_buttons,
 };
-use crate::detector::WindowDetector;
+use crate::detector::{ForegroundWindow, WindowDetector};
 use crate::mappings::{MappingCatalog, ResolvedApp, normalize_lookup_key, sanitize_icon_key};
 use crate::rpc::{ActivityPayload, DISCORD_MAX_FIELD_BYTES, RpcClient, sanitize_discord_field};
 
@@ -498,47 +498,78 @@ impl PresenceEngine {
         }
     }
 
+    fn enter_idle_timeout(&mut self, idle: u64) -> Option<TrackedApp> {
+        if !self.logged_idle_timeout {
+            tracing::info!(
+                idle_secs = idle,
+                timeout_secs = self.config.idle_timeout_secs,
+                "entered idle state; cleared Discord presence"
+            );
+            self.logged_idle_timeout = true;
+        }
+        None
+    }
+
+    fn note_activity_if_resumed(&mut self, idle_hit: Option<u64>) {
+        if idle_hit.is_none() && self.logged_idle_timeout {
+            tracing::info!("resumed activity from idle state");
+            self.logged_idle_timeout = false;
+        }
+    }
+
     fn resolve_active_target(&mut self, now_unix: i64) -> Option<TrackedApp> {
         if self.locked {
             return self.locked_target.clone();
         }
 
-        if self.config.idle_timeout_secs > 0
-            && let Some(idle) = self.detector.idle_secs()
-            && idle >= self.config.idle_timeout_secs
-        {
-            if !self.logged_idle_timeout {
-                tracing::info!(
-                    idle_secs = idle,
-                    timeout_secs = self.config.idle_timeout_secs,
-                    "entered idle state; cleared Discord presence"
-                );
-                self.logged_idle_timeout = true;
-            }
-            return None;
-        }
-
-        if self.logged_idle_timeout {
-            tracing::info!("resumed activity from idle state");
-            self.logged_idle_timeout = false;
-        }
+        let idle_hit = if self.config.idle_timeout_secs > 0 {
+            self.detector
+                .idle_secs()
+                .filter(|&idle| idle >= self.config.idle_timeout_secs)
+        } else {
+            None
+        };
 
         let self_pid = std::process::id();
-        match self.detector.active_window() {
-            Some(win) if win.pid == self_pid => {
+        match self.detector.poll_foreground() {
+            ForegroundWindow::Active(win) if win.pid == self_pid => {
+                if let Some(idle) = idle_hit {
+                    return self.enter_idle_timeout(idle);
+                }
+                self.note_activity_if_resumed(idle_hit);
                 // Keep showing the currently tracked non-ZenRPC app while ZenRPC is focused,
                 // without reviving a previously cleared idle or blacklisted app.
                 self.current_app.clone()
             }
-            Some(win) if self.config.is_process_excluded(&win.process_name) => {
+            ForegroundWindow::TransientShell => {
+                if let Some(idle) = idle_hit {
+                    return self.enter_idle_timeout(idle);
+                }
+                self.note_activity_if_resumed(idle_hit);
+                // Hold the currently tracked app during transient OS overlays (Alt+Tab,
+                // Start, Taskbar, Explorer) without reviving an already-cleared idle app.
+                self.current_app.clone()
+            }
+            ForegroundWindow::Active(win) if self.config.is_process_excluded(&win.process_name) => {
+                self.note_activity_if_resumed(idle_hit);
                 // Blacklisted process: clear presence immediately (independent of clear_on_idle)
                 // and never record it in `last_non_self`.
                 None
             }
-            Some(win) => {
-                let (_, next_rule_idx) = self
+            ForegroundWindow::Active(win) => {
+                let (resolved, next_rule_idx) = self
                     .catalog
                     .resolve_with_title(&win.process_name, &win.title);
+                if let Some(idle) = idle_hit
+                    && resolved.activity_type != PresenceActivityType::Watching
+                {
+                    return self.enter_idle_timeout(idle);
+                }
+                if idle_hit.is_none() && self.logged_idle_timeout {
+                    tracing::info!("resumed activity from idle state");
+                    self.logged_idle_timeout = false;
+                }
+
                 let next_norm = normalize_lookup_key(&win.process_name);
                 let start_unix = self
                     .current_app
@@ -558,7 +589,11 @@ impl PresenceEngine {
                 self.last_non_self = Some(tracked.clone());
                 Some(tracked)
             }
-            None => {
+            ForegroundWindow::None => {
+                if let Some(idle) = idle_hit {
+                    return self.enter_idle_timeout(idle);
+                }
+                self.note_activity_if_resumed(idle_hit);
                 if self.config.clear_on_idle {
                     None
                 } else {

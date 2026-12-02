@@ -1,7 +1,7 @@
 [
   {
     "process": "browser",
-    "title_contains": "Gmail",
+    "title_contains": "- Gmail",
     "name": "Gmail",
     "icon": "gmail",
     "detail": "Reading email",
@@ -9,23 +9,7 @@
   },
   {
     "process": "browser",
-    "title_contains": "Messenger",
-    "name": "Messenger",
-    "icon": "messenger",
-    "detail": "Chatting",
-    "hide_title": true
-  },
-  {
-    "process": "browser",
-    "title_contains": "Facebook",
-    "name": "Facebook",
-    "icon": "facebook",
-    "detail": "Browsing feed",
-    "hide_title": true
-  },
-  {
-    "process": "browser",
-    "title_contains": "ChatGPT",
+    "title_contains": "- ChatGPT",
     "name": "ChatGPT",
     "icon": "chatgpt",
     "detail": "Chatting with AI",
@@ -33,7 +17,7 @@
   },
   {
     "process": "browser",
-    "title_contains": "Claude",
+    "title_contains": "- Claude",
     "name": "Claude",
     "icon": "claude",
     "detail": "Chatting with AI",
@@ -41,7 +25,7 @@
   },
   {
     "process": "browser",
-    "title_contains": "Google Docs",
+    "title_contains": "- Google Docs",
     "name": "Google Docs",
     "icon": "googledocs",
     "detail": "Editing document",
@@ -49,7 +33,7 @@
   },
   {
     "process": "browser",
-    "title_contains": "Google Sheets",
+    "title_contains": "- Google Sheets",
     "name": "Google Sheets",
     "icon": "googledocs",
     "detail": "Editing spreadsheet",
@@ -57,7 +41,7 @@
   },
   {
     "process": "browser",
-    "title_contains": "Google Slides",
+    "title_contains": "- Google Slides",
     "name": "Google Slides",
     "icon": "googledocs",
     "detail": "Editing presentation",
@@ -65,15 +49,7 @@
   },
   {
     "process": "browser",
-    "title_contains": "Notion",
-    "name": "Notion",
-    "icon": "notion",
-    "detail": "Taking notes",
-    "hide_title": true
-  },
-  {
-    "process": "browser",
-    "title_contains": "Discord",
+    "title_contains": "Discord |",
     "name": "Discord",
     "icon": "discord",
     "detail": "Chatting",
@@ -196,5 +172,29 @@
     "icon": "x",
     "detail": "Browsing posts",
     "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "Messenger",
+    "name": "Messenger",
+    "icon": "messenger",
+    "detail": "Chatting",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Facebook",
+    "name": "Facebook",
+    "icon": "facebook",
+    "detail": "Browsing feed",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Notion",
+    "name": "Notion",
+    "icon": "notion",
+    "detail": "Taking notes",
+    "hide_title": true
   }
 ]

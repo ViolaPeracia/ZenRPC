@@ -13,8 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PWSTR};
 
 use super::{
-    ActiveWindow, WindowDetector, compute_idle_secs_from_ticks, decode_utf16_lossy,
-    extract_executable_name, is_ignored_windows_shell, normalize_window_title,
+    ActiveWindow, ForegroundWindow, WindowDetector, WindowsShellKind, classify_windows_shell,
+    compute_idle_secs_from_ticks, decode_utf16_lossy, extract_executable_name,
+    normalize_window_title,
 };
 
 /// Upper bound on UTF-16 code units read from a window title to guard against
@@ -75,10 +76,17 @@ impl WindowsDetector {
 
 impl WindowDetector for WindowsDetector {
     fn active_window(&mut self) -> Option<ActiveWindow> {
+        match self.poll_foreground() {
+            ForegroundWindow::Active(win) => Some(win),
+            ForegroundWindow::TransientShell | ForegroundWindow::None => None,
+        }
+    }
+
+    fn poll_foreground(&mut self) -> ForegroundWindow {
         // SAFETY: `GetForegroundWindow` takes no pointers or preconditions and returns
         // either a foreground `HWND` or a null handle when no window is focused.
         let hwnd = unsafe { GetForegroundWindow() };
-        window_from_hwnd(hwnd)
+        window_state_from_hwnd(hwnd)
     }
 
     fn idle_secs(&mut self) -> Option<u64> {
@@ -144,13 +152,17 @@ fn resolve_uwp_child_pid(host_hwnd: HWND, host_pid: u32) -> Option<u32> {
     state.core_window_pid.or(state.first_distinct_pid)
 }
 
-fn window_from_hwnd(hwnd: HWND) -> Option<ActiveWindow> {
+fn window_state_from_hwnd(hwnd: HWND) -> ForegroundWindow {
     if hwnd.is_invalid() {
-        return None;
+        return ForegroundWindow::None;
     }
 
-    let mut pid = read_window_pid(hwnd)?;
-    let mut process_name = process_name_for_pid(pid)?;
+    let Some(mut pid) = read_window_pid(hwnd) else {
+        return ForegroundWindow::None;
+    };
+    let Some(mut process_name) = process_name_for_pid(pid) else {
+        return ForegroundWindow::None;
+    };
     if process_name.eq_ignore_ascii_case("ApplicationFrameHost.exe")
         && let Some(child_pid) = resolve_uwp_child_pid(hwnd, pid)
         && let Some(child_name) = process_name_for_pid(child_pid)
@@ -159,12 +171,14 @@ fn window_from_hwnd(hwnd: HWND) -> Option<ActiveWindow> {
         process_name = child_name;
     }
     let class_name = read_window_class(hwnd);
-    if is_ignored_windows_shell(&process_name, &class_name) {
-        return None;
+    match classify_windows_shell(&process_name, &class_name) {
+        WindowsShellKind::DesktopOrLock => return ForegroundWindow::None,
+        WindowsShellKind::TransientChrome => return ForegroundWindow::TransientShell,
+        WindowsShellKind::App => {}
     }
     let title = read_window_title(hwnd);
 
-    Some(ActiveWindow {
+    ForegroundWindow::Active(ActiveWindow {
         pid,
         process_name,
         title,
@@ -295,7 +309,7 @@ mod tests {
         assert_eq!(read_window_pid(null_hwnd), None);
         assert_eq!(read_window_class(null_hwnd), "");
         assert_eq!(read_window_title(null_hwnd), "");
-        assert_eq!(window_from_hwnd(null_hwnd), None);
+        assert_eq!(window_state_from_hwnd(null_hwnd), ForegroundWindow::None);
     }
 
     #[test]
