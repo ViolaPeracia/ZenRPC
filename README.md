@@ -19,7 +19,7 @@ ZenRPC runs quietly in your Windows system tray, detects your focused desktop ap
 - **Single standalone executable:** Run `zenrpc.exe` directly — no Python runtime, virtual environments, Electron, or WebView dependencies.
 - **Native Rust GUI & System Tray:** Matte dark `egui`/`eframe` dashboard with a dynamic Blurple (active) / Coral Red (locked) tray icon and four launch modes (`--gui`, `--minimized`, `--tray`, `--headless`).
 - **Privacy Filtering (`#16`):** Exclude sensitive processes (`exclude_processes` blacklist), hide window titles per app (`hide_title`), or switch on **Private mode** from the Dashboard or Tray to mask activity with a custom status line while keeping your timer intact.
-- **Smart Detection (`#37`):** Distinguish browser tabs or sub-apps with **Title rules** (including 24 privacy-safe built-in browser rules in `data/default_title_rules.json`), detect Windows Store / UWP apps (`ApplicationFrameHost.exe`) accurately, ignore Windows desktop/shell chrome (`explorer.exe`, taskbar, Alt+Tab), and clear presence automatically after configurable AFK inactivity (`idle_timeout_secs` via `GetLastInputInfo`).
+- **Smart Detection (`#37`):** Distinguish browser tabs or sub-apps with **Title rules** (including 24 privacy-safe built-in browser rules in `data/default_title_rules.json`), detect Windows Store / UWP apps (`ApplicationFrameHost.exe`) accurately, hold your active app during transient Windows shell chrome (`Alt+Tab`, taskbar, Start, `explorer.exe`) while clearing on Desktop/Lock (`clear_on_idle`), and clear automatically after configurable AFK inactivity (`idle_timeout_secs` via `GetLastInputInfo`) while keeping active `Watching` media playback (YouTube, Twitch, Netflix, Bilibili, VLC, mpv) live.
 - **Richer Presence & Custom Status (`#33`):** Customize per-app `ActivityType` (`Playing`, `Listening`, `Watching`, `Competing`), optional `small_image` / `small_text`, up to 2 validated `https://` buttons, or set a one-click **Custom status** override from the Activity tab.
 - **Opt-in Rotating File Logging (`#17`):** Enable `log_to_file` in Settings to write size-rotated logs (`logs/zenrpc.log`, max `1 MB` × `2` backups) with a quick **Open logs folder** link.
 - **170 built-in desktop rules, 24 web title rules & 89 art assets:** Ships with 89 embedded 512×512 RGBA PNG assets in [`assets/art_assets/`](assets/art_assets/), deduplicated cleanly by host OS in the Mappings table, plus local `icons/` overrides via **Import PNG**. Runtime Windows CJK and Unicode symbol fallback fonts are loaded from `%WINDIR%\Fonts\` in GUI mode with zero binary bloat.
@@ -75,7 +75,7 @@ All four modes share a per-config single-instance lock: relaunching against the 
 
 ### Measured Windows Footprint (`v1.1.0`)
 
-Single stripped release executable (`zenrpc.exe`, including the embedded Windows `.ico` icon, all 89 art assets, and bundled Vietnamese fonts): **~11.4 MB** (`11,957,760` bytes; CJK/symbol fallback fonts are loaded from `%WINDIR%\Fonts\` at runtime with zero binary bloat).
+Single stripped release executable (`zenrpc.exe`, including the embedded Windows `.ico` icon, all 89 art assets, and bundled Vietnamese fonts): **~11.4 MB** (`11,959,808` bytes; CJK/symbol fallback fonts are loaded from `%WINDIR%\Fonts\` at runtime with zero binary bloat).
 
 | Launch Mode | Working Set | Private Bytes | Notes |
 | :--- | :---: | :---: | :--- |

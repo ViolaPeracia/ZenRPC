@@ -1,13 +1,13 @@
 # AGENTS.md — ZenRPC Engineering & AI Agent Guide
 
-This is the single canonical handbook for AI coding agents and contributors working on **ZenRPC** (`v1.0.0-rust`). Do not create duplicate agent instruction files (such as `CLAUDE.md`).
+This is the single canonical handbook for AI coding agents and contributors working on **ZenRPC** (`v1.1.0`). Do not create duplicate agent instruction files (such as `CLAUDE.md`).
 
 ## 1. Project Scope & Non-Negotiable Constraints
 
 ZenRPC is a standalone native Rust desktop utility that detects the active foreground window and broadcasts it to Discord Rich Presence.
 
-- **Current target (`v1.0.0-rust`):** Windows x64 first (single self-contained `zenrpc.exe`). Linux support is structured behind platform traits for Milestone `R5`.
-- **Active branch:** `main` (`v1.0.0-rust` shipped via PR `#32`; create feature branches off `main`. Python `v0.2.1` is archived on `legacy/python` and tag `v0.2.1-python`).
+- **Current target (`v1.1.0`):** Windows x64 first (single self-contained `zenrpc.exe`). Linux support is structured behind platform traits for Milestone `R5`.
+- **Active branch:** `main` (`v1.0.0-rust` shipped via PR `#32`; `v1.1.0` PR `#38` on branch `v1.1`. Python `v0.2.1` is archived on `legacy/python` and tag `v0.2.1-python`).
 - **Hard boundaries:**
   - Single standalone binary — no Python runtime, no Electron/Tauri/WebView, no Qt, no databases, no cloud sync, no telemetry, no plugin system.
   - Zero runtime external binaries (no `xdotool`, no `psutil`).
@@ -39,8 +39,8 @@ ZenRPC/
     ├── rpc.rs                  # RpcClient trait + Discord IPC wrapper (R1.3)
     ├── engine.rs               # Actor PresenceEngine, EngineCommand, EngineSnapshot (R1.3)
     ├── detector/
-    │   ├── mod.rs              # WindowDetector trait + ActiveWindow { pid, process_name, title } (R2.1)
-    │   └── windows.rs          # Native Win32 detector + shell/explorer.exe filtering (R2.1, v1.1)
+    │   ├── mod.rs              # WindowDetector trait, ForegroundWindow, shell classification (R2.1, v1.1)
+    │   └── windows.rs          # Native Win32 detector + TransientChrome vs DesktopOrLock (R2.1, v1.1)
     ├── platform.rs             # Single-instance guard, Win32 focus, HKCU autostart, open path (R3.1)
     ├── tray.rs                 # System tray (Blurple/Red icon, channel menu) (R3.1)
     └── gui/                    # Native eframe/egui dashboard (R3.2)
