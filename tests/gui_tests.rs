@@ -14,11 +14,13 @@ use zenrpc::gui::dashboard::{
 };
 use zenrpc::gui::icons::{
     EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
-    import_custom_icon_png, monogram_initials, resolve_icon_source, validate_png_dimensions,
+    export_embedded_art_assets, import_custom_icon_png, monogram_initials, resolve_icon_source,
+    validate_png_dimensions,
 };
 use zenrpc::gui::mappings::{
-    MappingFilter, apply_mapping_edit, apply_title_rule_edit, build_mapping_rows,
-    derive_icon_key_from_process, filter_mapping_rows, paginate_slice, remove_title_rule,
+    MappingFilter, active_title_rules_count, apply_mapping_edit, apply_title_rule_edit,
+    build_mapping_rows, derive_icon_key_from_process, filter_mapping_rows, paginate_slice,
+    remove_title_rule, toggle_builtin_title_rules,
 };
 use zenrpc::gui::save_config_safely;
 use zenrpc::gui::settings::{AutostartBackend, SettingsForm, persist_settings_with_autostart};
@@ -1086,4 +1088,79 @@ fn settings_save_rolls_back_registry_on_config_error_and_blocks_corrupt_or_unrel
     assert!(exe_outcome.is_error);
     assert!(!exe_outcome.effective_autostart);
     assert!(exe_outcome.message.contains("autostart failed"));
+}
+
+#[test]
+fn export_embedded_art_assets_writes_all_valid_pngs() {
+    let dir = tempdir().expect("tempdir");
+    let export_dir = dir.path().join("discord_art_assets");
+    let count = export_embedded_art_assets(&export_dir).expect("export embedded assets");
+    assert_eq!(count, EMBEDDED_ICON_KEYS.len());
+
+    for key in ["youtube", "github", "vscode", "firefox", "calculator"] {
+        let png = export_dir.join(format!("{key}.png"));
+        assert!(png.is_file(), "missing exported {key}.png");
+        let bytes = fs::read(&png).expect("read exported png");
+        assert!(bytes.starts_with(&PNG_MAGIC));
+    }
+
+    // Re-exporting when files already match should succeed and return the same total count.
+    let second_count =
+        export_embedded_art_assets(&export_dir).expect("re-export unchanged embedded assets");
+    assert_eq!(second_count, EMBEDDED_ICON_KEYS.len());
+}
+
+#[test]
+fn use_builtin_title_rules_persists_and_is_preserved_by_settings_form() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("config.json");
+
+    let mut cfg = AppConfig::default();
+    assert!(cfg.use_builtin_title_rules);
+    let catalog = MappingCatalog::with_title_rules_and_builtins(
+        &cfg.custom_mappings,
+        &cfg.title_rules,
+        cfg.use_builtin_title_rules,
+    );
+    let builtin_count = catalog.builtin_title_rules().len();
+    assert!(builtin_count > 0);
+    assert_eq!(active_title_rules_count(&cfg, &catalog), builtin_count);
+
+    cfg = toggle_builtin_title_rules(false, &cfg);
+    assert!(!cfg.use_builtin_title_rules);
+    assert_eq!(active_title_rules_count(&cfg, &catalog), 0);
+
+    cfg = apply_title_rule_edit(
+        None,
+        "chrome.exe",
+        "Docs",
+        "Docs",
+        "googledocs",
+        "Reading docs",
+        false,
+        &cfg,
+    )
+    .expect("valid custom rule");
+    assert_eq!(active_title_rules_count(&cfg, &catalog), 1);
+
+    save_config_safely(&cfg, &cfg_path).expect("save config with use_builtin_title_rules=false");
+    let reloaded = zenrpc::config::load_config(&cfg_path).expect("reload saved config");
+    assert!(!reloaded.use_builtin_title_rules);
+    assert_eq!(reloaded.title_rules.len(), 1);
+
+    // Editing unrelated Settings fields must preserve use_builtin_title_rules=false (and true).
+    let mut form = SettingsForm::from_config(&reloaded);
+    form.update_interval_text = "30".to_string();
+    let from_settings = form
+        .parse_and_validate(&reloaded)
+        .expect("settings validation must preserve use_builtin_title_rules");
+    assert!(!from_settings.use_builtin_title_rules);
+    assert_eq!(from_settings.title_rules.len(), 1);
+
+    let re_enabled = toggle_builtin_title_rules(true, &from_settings);
+    assert!(re_enabled.use_builtin_title_rules);
+    assert_eq!(
+        active_title_rules_count(&re_enabled, &catalog),
+        builtin_count + 1
+    );
 }

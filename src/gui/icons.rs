@@ -275,6 +275,37 @@ pub fn import_custom_icon_png(
     Ok(dest_path)
 }
 
+/// Exports every embedded built-in PNG art asset into `dest_dir` atomically.
+///
+/// Skips rewriting files whose on-disk bytes already match the embedded asset and returns
+/// the total number of embedded assets present in `dest_dir`.
+pub fn export_embedded_art_assets(dest_dir: &Path) -> Result<usize, String> {
+    if dest_dir.as_os_str().is_empty() {
+        return Err("Export directory path cannot be empty.".to_string());
+    }
+    fs::create_dir_all(dest_dir).map_err(|err| {
+        format!(
+            "Could not create art assets directory '{}': {err}",
+            dest_dir.display()
+        )
+    })?;
+
+    let mut total = 0usize;
+    for key in EMBEDDED_ICON_KEYS {
+        let bytes = embedded_icon_bytes(key)
+            .ok_or_else(|| format!("Missing embedded art asset for key '{key}'."))?;
+        let dest_path = dest_dir.join(format!("{key}.png"));
+        let already_matches = fs::read(&dest_path).ok().as_deref() == Some(bytes);
+        if !already_matches {
+            write_bytes_atomic(&dest_path, bytes, ".zenrpc-art-asset")
+                .map_err(|err| format!("Failed to export '{key}.png': {err}"))?;
+        }
+        total += 1;
+    }
+
+    Ok(total)
+}
+
 /// Reads only the PNG IHDR header (without allocating pixel buffers) and verifies
 /// dimensions lie within `1..=MAX_CUSTOM_ICON_DIMENSION`.
 pub fn validate_png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {

@@ -14,6 +14,7 @@ use crate::config::{
     icons_dir_for_config, is_valid_discord_client_id, logs_dir_for_config, normalize_process_list,
 };
 use crate::gui::dashboard::DISCORD_DEVELOPER_PORTAL_URL;
+use crate::gui::icons::export_embedded_art_assets;
 use crate::gui::{save_config_safely, theme, verify_config_not_corrupt};
 use crate::mappings::normalize_lookup_key;
 use crate::platform;
@@ -461,6 +462,45 @@ impl SettingsForm {
                             .changed()
                         {
                             edited = true;
+                        }
+                    },
+                );
+                ui.add_space(theme::SPACE_MD);
+
+                setting_row(
+                    ui,
+                    "Discord art assets",
+                    Some("Export built-in 512×512 PNGs to upload in Discord Developer Portal."),
+                    |ui| {
+                        if theme::secondary_button(ui, "Export art assets").clicked() {
+                            let config_dir = config_path
+                                .parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .unwrap_or_else(|| Path::new("."));
+                            let export_dir = config_dir.join("discord_art_assets");
+                            match export_embedded_art_assets(&export_dir) {
+                                Ok(count) => {
+                                    if let Err(err) = platform::open_path_externally(&export_dir) {
+                                        self.feedback = Some((
+                                            format!(
+                                                "Exported {count} PNGs to discord_art_assets/, but could not open folder: {err}"
+                                            ),
+                                            true,
+                                        ));
+                                    } else {
+                                        self.feedback = Some((
+                                            format!(
+                                                "Exported {count} PNGs to discord_art_assets/."
+                                            ),
+                                            false,
+                                        ));
+                                    }
+                                }
+                                Err(err) => {
+                                    self.feedback =
+                                        Some((format!("Could not export art assets: {err}"), true));
+                                }
+                            }
                         }
                     },
                 );
