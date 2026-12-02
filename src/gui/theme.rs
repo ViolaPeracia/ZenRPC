@@ -115,7 +115,67 @@ pub fn install_fonts(ctx: &Context) {
         .families
         .insert(FontFamily::Name(Arc::from(FONT_SEMIBOLD)), semibold_chain);
 
+    #[cfg(windows)]
+    load_windows_fallback_fonts(&mut fonts);
+
     ctx.set_fonts(fonts);
+}
+
+#[cfg(windows)]
+fn windows_fonts_dir() -> std::path::PathBuf {
+    match std::env::var_os("WINDIR") {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir).join("Fonts"),
+        _ => std::path::PathBuf::from(r"C:\Windows\Fonts"),
+    }
+}
+
+#[cfg(windows)]
+fn has_valid_sfnt_header(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    match &bytes[..4] {
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1" => true,
+        b"ttcf" => u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) > 0,
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn load_windows_fallback_fonts(fonts: &mut FontDefinitions) {
+    const FALLBACK_GROUPS: &[(&str, &[&str])] = &[
+        ("win_cjk", &["YuGothR.ttc", "msyh.ttc", "simsun.ttc"]),
+        ("win_korean", &["malgun.ttf"]),
+        ("win_symbols", &["seguisym.ttf"]),
+        ("win_emoji", &["seguiemj.ttf"]),
+    ];
+
+    let fonts_dir = windows_fonts_dir();
+    let semibold_family = FontFamily::Name(Arc::from(FONT_SEMIBOLD));
+
+    for &(font_key, candidates) in FALLBACK_GROUPS {
+        for &filename in candidates {
+            let path = fonts_dir.join(filename);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if !has_valid_sfnt_header(&bytes) {
+                continue;
+            }
+
+            let mut data = FontData::from_owned(bytes);
+            data.index = 0;
+
+            fonts.font_data.insert(font_key.to_owned(), Arc::new(data));
+            if let Some(proportional) = fonts.families.get_mut(&FontFamily::Proportional) {
+                proportional.push(font_key.to_owned());
+            }
+            if let Some(semibold) = fonts.families.get_mut(&semibold_family) {
+                semibold.push(font_key.to_owned());
+            }
+            break;
+        }
+    }
 }
 
 /// Configures `egui` dark theme visuals, typography scale, and spacing tokens.

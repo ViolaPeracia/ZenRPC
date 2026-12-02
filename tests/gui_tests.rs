@@ -853,6 +853,62 @@ fn theme_fonts_and_window_icon_initialize_offline() {
     assert_eq!(icon.rgba.len(), 32 * 32 * 4);
 }
 
+#[test]
+fn theme_fonts_layout_vietnamese_cjk_and_symbols_offline() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply_theme(&ctx);
+
+    let sample = "Zalo - Hưng | Snowpoint Lounge - 思い出の森 | 방구석 ♪ ★ 【Test】";
+    let mut regular_rect = egui::Rect::NOTHING;
+    let mut semibold_rect = egui::Rect::NOTHING;
+    #[cfg(windows)]
+    let mut missing_regular = Vec::new();
+    #[cfg(windows)]
+    let mut missing_semibold = Vec::new();
+
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        regular_rect = ui.label(sample).rect;
+        semibold_rect = ui
+            .label(egui::RichText::new(sample).font(theme::semibold_font(15.0)))
+            .rect;
+
+        #[cfg(windows)]
+        {
+            let check_chars = [
+                'ư', '思', 'い', '出', 'の', '森', '방', '구', '석', '♪', '★', '【', '】',
+            ];
+            ui.fonts_mut(|fonts| {
+                let regular_id = theme::regular_font(13.0);
+                let semibold_id = theme::semibold_font(15.0);
+                for ch in check_chars {
+                    if !fonts.has_glyph(&regular_id, ch) {
+                        missing_regular.push(ch);
+                    }
+                    if !fonts.has_glyph(&semibold_id, ch) {
+                        missing_semibold.push(ch);
+                    }
+                }
+            });
+        }
+    });
+    output.textures_delta.clear();
+
+    assert!(regular_rect.width() > 0.0 && regular_rect.height() > 0.0);
+    assert!(semibold_rect.width() > 0.0 && semibold_rect.height() > 0.0);
+    #[cfg(windows)]
+    {
+        assert!(
+            missing_regular.is_empty(),
+            "missing glyphs in regular font chain: {missing_regular:?}"
+        );
+        assert!(
+            missing_semibold.is_empty(),
+            "missing glyphs in semibold font chain: {missing_semibold:?}"
+        );
+    }
+}
+
 #[derive(Default)]
 struct MockAutostartBackend {
     current: Option<String>,
