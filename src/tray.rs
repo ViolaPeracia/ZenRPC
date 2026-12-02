@@ -78,6 +78,10 @@ fn build_tray_icon(locked: bool) -> Result<Icon, String> {
 pub fn tray_tooltip_for_snapshot(snapshot: &EngineSnapshot) -> String {
     if !snapshot.rpc_enabled || snapshot.status == ConnectionStatus::Paused {
         "ZenRPC (Paused)".to_string()
+    } else if snapshot.private_mode {
+        "ZenRPC [Private]".to_string()
+    } else if snapshot.manual_mode {
+        "ZenRPC [Custom]".to_string()
     } else if snapshot.locked {
         "ZenRPC [Locked]".to_string()
     } else {
@@ -94,9 +98,21 @@ pub fn rpc_toggle_label(snapshot: &EngineSnapshot) -> &'static str {
     }
 }
 
+/// Computes the Enable/Disable Private Mode menu label from the latest engine snapshot.
+pub fn private_toggle_label(snapshot: &EngineSnapshot) -> &'static str {
+    if snapshot.private_mode {
+        "Disable Private Mode"
+    } else {
+        "Enable Private Mode"
+    }
+}
+
 /// Computes the Lock/Unlock menu label from the latest engine snapshot.
 pub fn lock_toggle_label(snapshot: &EngineSnapshot) -> String {
     if snapshot.locked {
+        if snapshot.private_mode {
+            return "Unlock".to_string();
+        }
         if let Some(app_name) = snapshot.app_name.as_deref().filter(|s| !s.is_empty()) {
             format!("Unlock ({app_name})")
         } else if let Some(proc_name) = snapshot
@@ -120,6 +136,8 @@ pub struct SystemTrayController {
     show_item_id: Option<MenuId>,
     toggle_rpc_item: MenuItem,
     toggle_lock_item: MenuItem,
+    toggle_private_item: MenuItem,
+    clear_custom_item: MenuItem,
     reload_item_id: MenuId,
     open_config_item_id: MenuId,
     quit_item_id: MenuId,
@@ -130,6 +148,9 @@ pub struct SystemTrayController {
     last_tooltip: String,
     last_rpc_label: String,
     last_lock_label: String,
+    last_lock_enabled: bool,
+    last_private_label: String,
+    last_manual_mode: bool,
 }
 
 impl SystemTrayController {
@@ -144,6 +165,9 @@ impl SystemTrayController {
         let initial_tooltip = tray_tooltip_for_snapshot(&initial);
         let initial_rpc_label = rpc_toggle_label(&initial).to_string();
         let initial_lock_label = lock_toggle_label(&initial);
+        let initial_lock_enabled = !initial.private_mode;
+        let initial_private_label = private_toggle_label(&initial).to_string();
+        let initial_manual_mode = initial.manual_mode;
 
         let menu = Menu::new();
 
@@ -160,7 +184,9 @@ impl SystemTrayController {
         };
 
         let toggle_rpc_item = MenuItem::new(&initial_rpc_label, true, None);
-        let toggle_lock_item = MenuItem::new(&initial_lock_label, true, None);
+        let toggle_lock_item = MenuItem::new(&initial_lock_label, initial_lock_enabled, None);
+        let toggle_private_item = MenuItem::new(&initial_private_label, true, None);
+        let clear_custom_item = MenuItem::new("Clear Custom Status", initial_manual_mode, None);
         let reload_item = MenuItem::new("Reload config", true, None);
         let open_config_item = MenuItem::new("Open config.json", true, None);
         let quit_item = MenuItem::new("Quit", true, None);
@@ -173,6 +199,10 @@ impl SystemTrayController {
             .map_err(|err| format!("Failed to add RPC toggle item: {err}"))?;
         menu.append(&toggle_lock_item)
             .map_err(|err| format!("Failed to add Lock toggle item: {err}"))?;
+        menu.append(&toggle_private_item)
+            .map_err(|err| format!("Failed to add Private Mode toggle item: {err}"))?;
+        menu.append(&clear_custom_item)
+            .map_err(|err| format!("Failed to add Clear Custom Status item: {err}"))?;
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|err| format!("Failed to add menu separator: {err}"))?;
         menu.append(&reload_item)
@@ -199,6 +229,8 @@ impl SystemTrayController {
             show_item_id,
             toggle_rpc_item,
             toggle_lock_item,
+            toggle_private_item,
+            clear_custom_item,
             reload_item_id,
             open_config_item_id,
             quit_item_id,
@@ -209,6 +241,9 @@ impl SystemTrayController {
             last_tooltip: initial_tooltip,
             last_rpc_label: initial_rpc_label,
             last_lock_label: initial_lock_label,
+            last_lock_enabled: initial_lock_enabled,
+            last_private_label: initial_private_label,
+            last_manual_mode: initial_manual_mode,
         })
     }
 
@@ -248,6 +283,24 @@ impl SystemTrayController {
             self.toggle_lock_item.set_text(&lock_label);
             self.last_lock_label = lock_label;
         }
+
+        let lock_enabled = !snapshot.private_mode;
+        if lock_enabled != self.last_lock_enabled {
+            self.toggle_lock_item.set_enabled(lock_enabled);
+            self.last_lock_enabled = lock_enabled;
+        }
+
+        let private_label = private_toggle_label(snapshot);
+        if private_label != self.last_private_label {
+            self.toggle_private_item.set_text(private_label);
+            self.last_private_label.clear();
+            self.last_private_label.push_str(private_label);
+        }
+
+        if snapshot.manual_mode != self.last_manual_mode {
+            self.clear_custom_item.set_enabled(snapshot.manual_mode);
+            self.last_manual_mode = snapshot.manual_mode;
+        }
     }
 
     /// Drains pending tray menu and click events, routing actions strictly over channels.
@@ -263,6 +316,10 @@ impl SystemTrayController {
                 let _ = self.engine.send(EngineCommand::ToggleRpc);
             } else if event.id == *self.toggle_lock_item.id() {
                 let _ = self.engine.send(EngineCommand::ToggleLock);
+            } else if event.id == *self.toggle_private_item.id() {
+                let _ = self.engine.send(EngineCommand::TogglePrivateMode);
+            } else if event.id == *self.clear_custom_item.id() {
+                let _ = self.engine.send(EngineCommand::SetManualStatus(None));
             } else if event.id == self.reload_item_id {
                 let _ = self.engine.send(EngineCommand::ReloadConfig);
             } else if event.id == self.open_config_item_id {

@@ -68,6 +68,36 @@ Every asset has been independently sourced from official brand repositories, per
 | `dolphin` | Dolphin | KDE e.V. / Wikimedia Commons | `Dolphin-icon.svg` | LGPL |
 | `evince` | Evince | GNOME Project / Wikimedia Commons | `Evince_logo.svg` | GPLv2 |
 | `okular` | Okular | KDE e.V. / Wikimedia Commons | `KDE-graphics-viewer-document.svg` | GPLv2 |
+| `youtube` | YouTube | Google / Dashboard Icons | `walkxcode/dashboard-icons` (png/youtube.png) | Google Brand Guidelines / MIT Repo |
+| `github` | GitHub | GitHub / SVGL Library | `pheralb/svgl` (github_dark.svg) | GitHub Logos / MIT Repo |
+| `twitch` | Twitch | Twitch Interactive / Dashboard Icons | `walkxcode/dashboard-icons` (png/twitch.png) | Twitch Brand Guidelines / MIT Repo |
+| `netflix` | Netflix | Netflix / Dashboard Icons | `walkxcode/dashboard-icons` (png/netflix.png) | Netflix Brand Guidelines / MIT Repo |
+| `reddit` | Reddit | Reddit / Dashboard Icons | `walkxcode/dashboard-icons` (png/reddit.png) | Reddit Brand Guidelines / MIT Repo |
+| `chatgpt` | ChatGPT | OpenAI / Dashboard Icons | `walkxcode/dashboard-icons` (png/chatgpt.png) | OpenAI Brand Guidelines / MIT Repo |
+| `claude` | Claude | Anthropic / SVGL Library | `pheralb/svgl` (claude-ai-icon.svg) | Anthropic Brand / MIT Repo |
+| `soundcloud` | SoundCloud | SoundCloud / SVGL Library | `pheralb/svgl` (soundcloud-logo.svg) | SoundCloud Brand / MIT Repo |
+| `bilibili` | Bilibili | Bilibili / Dashboard Icons | `walkxcode/dashboard-icons` (png/bilibili.png) | Bilibili Brand / MIT Repo |
+| `googledocs` | Google Docs | Google / Dashboard Icons | `walkxcode/dashboard-icons` (png/google-docs.png) | Google Brand Guidelines / MIT Repo |
+| `gmail` | Gmail | Google / SVGL Library | `pheralb/svgl` (gmail.svg) | Google Brand Guidelines / MIT Repo |
+| `canva` | Canva | Canva / SVGL Library | `pheralb/svgl` (canva.svg) | Canva Brand Guidelines / MIT Repo |
+| `stackoverflow` | Stack Overflow | Stack Exchange / SVGL Library | `pheralb/svgl` (stackoverflow.svg) | Stack Overflow Trademark / MIT Repo |
+| `leetcode` | LeetCode | LeetCode / Dashboard Icons | `walkxcode/dashboard-icons` (png/leetcode.png) | LeetCode Brand / MIT Repo |
+| `facebook` | Facebook | Meta / Dashboard Icons | `walkxcode/dashboard-icons` (png/facebook.png) | Meta Brand Guidelines / MIT Repo |
+| `messenger` | Messenger | Meta / Dashboard Icons | `walkxcode/dashboard-icons` (png/facebook-messenger.png) | Meta Brand Guidelines / MIT Repo |
+| `x` | X | X Corp. / SVGL Library | `pheralb/svgl` (x_dark.svg) | X Brand Guidelines / MIT Repo |
+| `mal` | MyAnimeList | MyAnimeList / Wikimedia Commons | `MyAnimeList_favicon.svg` | Public Domain / Simple Geometric Mark |
+| `calculator` | Windows Calculator | Microsoft / Wikimedia Commons | `Windows_11_Windows_Calculator_(draft).svg` | Microsoft Fluent UI Icon |
+| `postman` | Postman | Postman / Dashboard Icons | `walkxcode/dashboard-icons` (png/postman.png) | Postman Brand / MIT Repo |
+| `docker` | Docker | Docker Inc. / SVGL Library | `pheralb/svgl` (docker.svg) | Docker Brand Guidelines / MIT Repo |
+| `davinci` | DaVinci Resolve | Blackmagic Design / Wikimedia Commons | `DaVinci_Resolve_Studio.png` | Blackmagic Design Brand / Fair Use |
+| `premiere` | Adobe Premiere Pro | Adobe / SVGL Library | `pheralb/svgl` (premiere.svg) | Adobe Brand Guidelines / MIT Repo |
+| `aftereffects` | Adobe After Effects | Adobe / SVGL Library | `pheralb/svgl` (after-effects.svg) | Adobe Brand Guidelines / MIT Repo |
+| `capcut` | CapCut | ByteDance / Wikimedia Commons | `Capcut-icon.svg` | CapCut Brand / Wikimedia Commons |
+| `epicgames` | Epic Games | Epic Games / SVGL Library | `pheralb/svgl` (epicgames-icon-dark.svg) | Epic Games Brand / MIT Repo |
+| `riot` | Riot Games | Riot Games / Simple Icons | `simple-icons/simple-icons` (icons/riotgames.svg) | CC0 1.0 / Riot Games Brand |
+| `whatsapp` | WhatsApp | Meta / Dashboard Icons | `walkxcode/dashboard-icons` (png/whatsapp.png) | Meta Brand Guidelines / MIT Repo |
+| `zoom` | Zoom | Zoom Video Communications / SVGL Library | `pheralb/svgl` (zoom.svg) | Zoom Brand Guidelines / MIT Repo |
+| `antigravity` | Antigravity | Google / SVGL Library | `pheralb/svgl` (antigravity.svg) | Google Brand / MIT Repo |
 
 ## Specifications
 * **Dimensions:** 512 × 512 pixels

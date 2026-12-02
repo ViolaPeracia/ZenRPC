@@ -28,21 +28,21 @@
     </g>
 
     <text x="108" y="42" fill="#F2F3F5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="700" letter-spacing="-0.8">ZenRPC</text>
-    <text x="110" y="74" fill="#949BA4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="500">v1.0.0-rust · Single-binary Windows utility</text>
+    <text x="110" y="74" fill="#949BA4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="500">v1.1.0 · Single-binary Windows utility</text>
 
     <text x="0" y="138" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="400">Detects your active desktop window and broadcasts</text>
     <text x="0" y="168" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="400">it to Discord Rich Presence — zero Python or WebView.</text>
 
     <!-- Quiet capability chips -->
     <g transform="translate(0, 198)">
-      <rect x="0" y="0" width="144" height="34" rx="7" fill="#1E1F22" stroke="#2D3036" stroke-width="1.5"/>
-      <text x="72" y="23" text-anchor="middle" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">151 App Rules</text>
+      <rect x="0" y="0" width="168" height="34" rx="7" fill="#1E1F22" stroke="#2D3036" stroke-width="1.5"/>
+      <text x="84" y="23" text-anchor="middle" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">170 Apps · 24 Web</text>
 
-      <rect x="156" y="0" width="160" height="34" rx="7" fill="#1E1F22" stroke="#2D3036" stroke-width="1.5"/>
-      <text x="236" y="23" text-anchor="middle" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">Native egui + Tray</text>
+      <rect x="180" y="0" width="164" height="34" rx="7" fill="#1E1F22" stroke="#2D3036" stroke-width="1.5"/>
+      <text x="262" y="23" text-anchor="middle" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">Native egui + Tray</text>
 
-      <rect x="328" y="0" width="164" height="34" rx="7" fill="#1E1F22" stroke="#2D3036" stroke-width="1.5"/>
-      <text x="410" y="23" text-anchor="middle" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">2s Poll · 15s IPC</text>
+      <rect x="356" y="0" width="164" height="34" rx="7" fill="#1E1F22" stroke="#2D3036" stroke-width="1.5"/>
+      <text x="438" y="23" text-anchor="middle" fill="#DBDEE1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="600">2s Poll · 15s IPC</text>
     </g>
   </g>
 
@@ -73,6 +73,6 @@
     <!-- Bottom calm action strip -->
     <line x1="20" y1="202" x2="468" y2="202" stroke="#2D3036" stroke-width="1"/>
     <text x="24" y="228" fill="#949BA4" font-family="ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace" font-size="15">Process: Code.exe</text>
-    <text x="464" y="228" text-anchor="end" fill="#949BA4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15">Pause · Lock · Reload · Tray</text>
+    <text x="464" y="228" text-anchor="end" fill="#949BA4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15">Pause · Lock · Private · Status</text>
   </g>
 </svg>

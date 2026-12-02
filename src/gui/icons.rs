@@ -2,7 +2,7 @@
 //!
 //! Resolution order:
 //! 1. User local icons directory (`<config_dir>/icons/<sanitized_key>.png`)
-//! 2. All 59 built-in PNGs embedded at compile time from `assets/art_assets/`
+//! 2. All 89 built-in PNGs embedded at compile time from `assets/art_assets/`
 //! 3. Clean generated rounded monogram badge (1–2 uppercase initials on muted surface)
 
 use std::collections::HashMap;
@@ -31,7 +31,7 @@ const MAX_TEXTURE_SIDE: u32 = 144;
 
 macro_rules! define_embedded_icons {
     ($($key:literal),* $(,)?) => {
-        /// Complete list of all 59 built-in art asset keys embedded into `zenrpc.exe`.
+        /// Complete list of all 89 built-in art asset keys embedded into `zenrpc.exe`.
         pub const EMBEDDED_ICON_KEYS: &[&str] = &[$($key),*];
 
         /// Returns the compiled PNG bytes for a built-in icon key (case-insensitive).
@@ -52,35 +52,54 @@ macro_rules! define_embedded_icons {
 }
 
 define_embedded_icons!(
+    "aftereffects",
     "alacritty",
+    "antigravity",
     "arc",
     "audacity",
+    "bilibili",
     "blender",
     "brave",
+    "calculator",
+    "canva",
+    "capcut",
+    "chatgpt",
     "chrome",
     "chromium",
+    "claude",
     "cursor",
+    "davinci",
     "discord",
+    "docker",
     "dolphin",
     "edge",
     "emacs",
+    "epicgames",
     "epiphany",
     "evince",
     "excel",
     "explorer",
+    "facebook",
     "figma",
     "firefox",
     "geany",
     "gimp",
+    "github",
+    "gmail",
+    "googledocs",
     "idea",
     "inkscape",
     "kate",
     "kdenlive",
     "kitty",
     "krita",
+    "leetcode",
     "libreoffice",
+    "mal",
+    "messenger",
     "mpv",
     "neovim",
+    "netflix",
     "notepad",
     "notion",
     "obs",
@@ -89,28 +108,39 @@ define_embedded_icons!(
     "opera",
     "orca",
     "photoshop",
+    "postman",
     "powerpoint",
+    "premiere",
     "pycharm",
+    "reddit",
     "rider",
+    "riot",
     "slack",
+    "soundcloud",
     "spotify",
+    "stackoverflow",
     "steam",
     "sublime",
     "teams",
     "telegram",
     "terminal",
     "tor",
+    "twitch",
     "visualstudio",
     "vivaldi",
     "vlc",
     "vscode",
     "webstorm",
     "wezterm",
+    "whatsapp",
     "windsurf",
     "word",
+    "x",
+    "youtube",
     "zalo",
     "zed",
     "zen",
+    "zoom",
 );
 
 /// Resolved icon source selected by the 3-tier lookup.
@@ -243,6 +273,37 @@ pub fn import_custom_icon_png(
     write_bytes_atomic(&dest_path, &bytes, ".zenrpc-icon")
         .map_err(|err| format!("Failed to save icon file: {err}"))?;
     Ok(dest_path)
+}
+
+/// Exports every embedded built-in PNG art asset into `dest_dir` atomically.
+///
+/// Skips rewriting files whose on-disk bytes already match the embedded asset and returns
+/// the total number of embedded assets present in `dest_dir`.
+pub fn export_embedded_art_assets(dest_dir: &Path) -> Result<usize, String> {
+    if dest_dir.as_os_str().is_empty() {
+        return Err("Export directory path cannot be empty.".to_string());
+    }
+    fs::create_dir_all(dest_dir).map_err(|err| {
+        format!(
+            "Could not create art assets directory '{}': {err}",
+            dest_dir.display()
+        )
+    })?;
+
+    let mut total = 0usize;
+    for key in EMBEDDED_ICON_KEYS {
+        let bytes = embedded_icon_bytes(key)
+            .ok_or_else(|| format!("Missing embedded art asset for key '{key}'."))?;
+        let dest_path = dest_dir.join(format!("{key}.png"));
+        let already_matches = fs::read(&dest_path).ok().as_deref() == Some(bytes);
+        if !already_matches {
+            write_bytes_atomic(&dest_path, bytes, ".zenrpc-art-asset")
+                .map_err(|err| format!("Failed to export '{key}.png': {err}"))?;
+        }
+        total += 1;
+    }
+
+    Ok(total)
 }
 
 /// Reads only the PNG IHDR header (without allocating pixel buffers) and verifies

@@ -1,13 +1,13 @@
 # AGENTS.md — ZenRPC Engineering & AI Agent Guide
 
-This is the single canonical handbook for AI coding agents and contributors working on **ZenRPC** (`v1.0.0-rust`). Do not create duplicate agent instruction files (such as `CLAUDE.md`).
+This is the single canonical handbook for AI coding agents and contributors working on **ZenRPC** (`v1.1.0`). Do not create duplicate agent instruction files (such as `CLAUDE.md`).
 
 ## 1. Project Scope & Non-Negotiable Constraints
 
 ZenRPC is a standalone native Rust desktop utility that detects the active foreground window and broadcasts it to Discord Rich Presence.
 
-- **Current target (`v1.0.0-rust`):** Windows x64 first (single self-contained `zenrpc.exe`). Linux support is structured behind platform traits for Milestone `R5`.
-- **Active branch:** `v1-rust` (`main` stays on Python `v0.2.1` until `R4`; Python `v0.2.1` is backed up on `legacy/python` and tag `v0.2.1-python`).
+- **Current target (`v1.1.0`):** Windows x64 first (single self-contained `zenrpc.exe`). Linux support is structured behind platform traits for Milestone `R5`.
+- **Active branch:** `main` (`v1.0.0-rust` shipped via PR `#32`; `v1.1.0` PR `#38` on branch `v1.1`. Python `v0.2.1` is archived on `legacy/python` and tag `v0.2.1-python`).
 - **Hard boundaries:**
   - Single standalone binary — no Python runtime, no Electron/Tauri/WebView, no Qt, no databases, no cloud sync, no telemetry, no plugin system.
   - Zero runtime external binaries (no `xdotool`, no `psutil`).
@@ -20,8 +20,9 @@ ZenRPC/
 ├── Cargo.toml                  # Single crate, strict Clippy lints, stripped LTO release profile
 ├── build.rs                    # Embeds Windows icon resource (assets/logo/zenrpc.ico) into zenrpc.exe
 ├── rust-toolchain.toml         # Stable Rust + rustfmt + clippy
-├── data/default_mappings.json  # Single source of truth for all 151 built-in process rules
-├── assets/art_assets/          # 59x 512x512 RGBA PNGs for Discord Developer Portal & embedded preview
+├── data/default_mappings.json     # Single source of truth for all 170 built-in process rules
+├── data/default_title_rules.json  # 24 privacy-safe built-in browser title rules
+├── assets/art_assets/             # 89x 512x512 RGBA PNGs for Discord Developer Portal & embedded preview
 ├── assets/fonts/               # Bundled Vietnamese-capable sans-serif font (added in R3.2)
 ├── assets/logo/                # ZenRPC brand mark (zenrpc-icon.svg, zenrpc-icon.png, zenrpc.ico)
 ├── assets/readme/              # GitHub README hero SVG (hero.svg)
@@ -38,14 +39,14 @@ ZenRPC/
     ├── rpc.rs                  # RpcClient trait + Discord IPC wrapper (R1.3)
     ├── engine.rs               # Actor PresenceEngine, EngineCommand, EngineSnapshot (R1.3)
     ├── detector/
-    │   ├── mod.rs              # WindowDetector trait + ActiveWindow { pid, process_name, title } (R2.1)
-    │   └── windows.rs          # Native Win32 detector via `windows` crate (R2.1)
+    │   ├── mod.rs              # WindowDetector trait, ForegroundWindow, shell classification (R2.1, v1.1)
+    │   └── windows.rs          # Native Win32 detector + TransientChrome vs DesktopOrLock (R2.1, v1.1)
     ├── platform.rs             # Single-instance guard, Win32 focus, HKCU autostart, open path (R3.1)
     ├── tray.rs                 # System tray (Blurple/Red icon, channel menu) (R3.1)
     └── gui/                    # Native eframe/egui dashboard (R3.2)
         ├── mod.rs              # eframe App root, hide/restore, channel polling
-        ├── theme.rs            # Custom matte dark Visuals, spacing, color & font tokens
-        ├── icons.rs            # 3-tier preview icons: user icons/ -> embedded PNGs -> monogram
+        ├── theme.rs            # Custom matte dark Visuals, spacing/color tokens, runtime Win CJK fallbacks
+        ├── icons.rs            # 3-tier preview icons + 1-click art asset export (discord_art_assets/)
         ├── dashboard.rs        # Live Discord Presence Card + calm action bar
         ├── mappings.rs         # Debounced search, filter, paginated table, Add/Edit modal
         └── settings.rs         # Hairline-separated settings sections + folder links
@@ -98,12 +99,12 @@ Load the matching skill before starting work on each milestone/issue:
 
 | Area / Milestone | Skills |
 | :--- | :--- |
-| Repo setup, CI, PR review (`R0`, `R4`) | `systems-polyglot-engineering [skill]`, `github-pr-ci-audit [skill]`, `verification-before-completion [skill]` |
+| Repo setup, CI, PR review, releases (`R0`, `R4`, `v1.2`) | `systems-polyglot-engineering [skill]`, `github-pr-ci-audit [skill]`, `verification-before-completion [skill]` |
 | Docs & README (`R0.2`) | `doc-coauthoring [skill]`, `beautify-github-readme [skill]`, `deslop [skill]` |
-| Core config, mappings, engine (`R1`) | `test-driven-development [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
-| Win32 / Linux detectors & tray (`R2`, `R3.1`, `R5`) | `systems-polyglot-engineering [skill]`, `test-driven-development [skill]`, `security-and-hardening [skill]` |
-| Native `egui` GUI (`R3.2`) | `frontend-design [skill]`, `ui-ux-pro-max [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
-| Final review & branch cutover (`R4.1`) | `code-review-and-quality [skill]`, `verification-before-completion [skill]`, `finishing-a-development-branch [skill]` |
+| Core config, mappings, engine, privacy & RPC (`R1`, `v1.1`) | `test-driven-development [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| Win32 / Linux detectors, UWP, hotkeys & tray (`R2`, `R3.1`, `R5`, `v1.1`, `v1.2`) | `systems-polyglot-engineering [skill]`, `test-driven-development [skill]`, `security-and-hardening [skill]` |
+| Native `egui` GUI & localization (`R3.2`, `v1.1`, `v1.2`) | `frontend-design [skill]`, `ui-ux-pro-max [skill]`, `security-and-hardening [skill]`, `ponytail [skill]` |
+| Final review & branch cutover (`R4.1`, releases) | `code-review-and-quality [skill]`, `verification-before-completion [skill]`, `finishing-a-development-branch [skill]` |
 
 ## 7. Adding a Built-In Application Mapping
 

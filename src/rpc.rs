@@ -3,7 +3,9 @@
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use thiserror::Error;
 
-use crate::config::is_valid_discord_client_id;
+use crate::config::{
+    PresenceActivityType, PresenceButton, is_valid_discord_client_id, sanitize_presence_buttons,
+};
 use crate::engine::truncate_utf8;
 
 /// Maximum UTF-8 byte length accepted by Discord Rich Presence text fields.
@@ -12,12 +14,16 @@ pub const DISCORD_MAX_FIELD_BYTES: usize = 128;
 pub const DISCORD_MIN_FIELD_CHARS: usize = 2;
 
 /// Discord Rich Presence activity fields sent over local IPC.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ActivityPayload {
     pub details: String,
     pub state: Option<String>,
     pub large_image: Option<String>,
     pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    pub activity_type: PresenceActivityType,
+    pub buttons: Vec<PresenceButton>,
     pub start_timestamp: i64,
 }
 
@@ -122,7 +128,15 @@ impl RpcClient for DiscordRpcClient {
             return Err(RpcError::NotConnected);
         }
 
+        let discord_activity_type = match payload.activity_type {
+            PresenceActivityType::Playing => activity::ActivityType::Playing,
+            PresenceActivityType::Listening => activity::ActivityType::Listening,
+            PresenceActivityType::Watching => activity::ActivityType::Watching,
+            PresenceActivityType::Competing => activity::ActivityType::Competing,
+        };
+
         let mut act = activity::Activity::new()
+            .activity_type(discord_activity_type)
             .timestamps(activity::Timestamps::new().start(payload.start_timestamp));
 
         if let Some(details) = sanitize_discord_field(&payload.details, DISCORD_MAX_FIELD_BYTES) {
@@ -146,8 +160,21 @@ impl RpcClient for DiscordRpcClient {
             .large_text
             .as_deref()
             .and_then(|s| sanitize_discord_field(s, DISCORD_MAX_FIELD_BYTES));
+        let small_image = payload
+            .small_image
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let small_text = payload
+            .small_text
+            .as_deref()
+            .and_then(|s| sanitize_discord_field(s, DISCORD_MAX_FIELD_BYTES));
 
-        if large_image.is_some() || large_text.is_some() {
+        if large_image.is_some()
+            || large_text.is_some()
+            || small_image.is_some()
+            || small_text.is_some()
+        {
             let mut assets = activity::Assets::new();
             if let Some(img) = large_image {
                 assets = assets.large_image(img);
@@ -155,7 +182,22 @@ impl RpcClient for DiscordRpcClient {
             if let Some(text) = large_text {
                 assets = assets.large_text(text);
             }
+            if let Some(img) = small_image {
+                assets = assets.small_image(img);
+            }
+            if let Some(text) = small_text {
+                assets = assets.small_text(text);
+            }
             act = act.assets(assets);
+        }
+
+        let sanitized_buttons = sanitize_presence_buttons(&payload.buttons);
+        if !sanitized_buttons.is_empty() {
+            let buttons: Vec<activity::Button<'_>> = sanitized_buttons
+                .iter()
+                .map(|b| activity::Button::new(&b.label, &b.url))
+                .collect();
+            act = act.buttons(buttons);
         }
 
         let result = match self.inner.as_mut() {

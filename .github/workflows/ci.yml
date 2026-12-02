@@ -4,11 +4,11 @@ on:
   push:
     branches:
       - main
-      - v1-rust
+      - "v*"
   pull_request:
     branches:
       - main
-      - v1-rust
+      - "v*"
 
 env:
   CARGO_TERM_COLOR: always

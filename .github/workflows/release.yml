@@ -53,9 +53,17 @@ jobs:
 
           Compress-Archive -Path (Join-Path $stage "*") -DestinationPath (Join-Path $dist "zenrpc-windows-x64.zip") -Force
 
+          $artStage = Join-Path $dist "art_assets_stage"
+          New-Item -ItemType Directory -Force -Path $artStage | Out-Null
+          Copy-Item "assets/art_assets/*.png" $artStage -Force
+          Copy-Item "assets/art_assets/SOURCES.md" $artStage -Force
+
+          Compress-Archive -Path (Join-Path $artStage "*") -DestinationPath (Join-Path $dist "zenrpc-art-assets.zip") -Force
+
           $artifacts = @(
             "zenrpc-windows-x64.exe",
-            "zenrpc-windows-x64.zip"
+            "zenrpc-windows-x64.zip",
+            "zenrpc-art-assets.zip"
           )
           $lines = foreach ($name in $artifacts) {
             $hash = (Get-FileHash -Path (Join-Path $dist $name) -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -72,6 +80,7 @@ jobs:
           path: |
             dist/zenrpc-windows-x64.exe
             dist/zenrpc-windows-x64.zip
+            dist/zenrpc-art-assets.zip
             dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -82,4 +91,5 @@ jobs:
           files: |
             dist/zenrpc-windows-x64.exe
             dist/zenrpc-windows-x64.zip
+            dist/zenrpc-art-assets.zip
             dist/SHA256SUMS.txt

@@ -7,10 +7,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{RecvTimeoutError, Sender, unbounded};
 
-use crate::config::{AppConfig, load_config};
-use crate::detector::WindowDetector;
-use crate::mappings::{MappingCatalog, ResolvedApp};
+use crate::config::{
+    AppConfig, PresenceActivityType, PresenceButton, load_config, sanitize_presence_buttons,
+};
+use crate::detector::{ForegroundWindow, WindowDetector};
+use crate::mappings::{MappingCatalog, ResolvedApp, normalize_lookup_key, sanitize_icon_key};
 use crate::rpc::{ActivityPayload, DISCORD_MAX_FIELD_BYTES, RpcClient, sanitize_discord_field};
+
+/// User-defined manual / custom Discord Rich Presence override.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ManualStatus {
+    pub name: String,
+    pub detail: String,
+    pub state: Option<String>,
+    pub icon_key: Option<String>,
+    pub activity_type: PresenceActivityType,
+    pub buttons: Vec<PresenceButton>,
+}
 
 /// High-level connection and runtime status reported by the presence engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -28,6 +41,8 @@ pub enum ConnectionStatus {
 pub enum EngineCommand {
     ToggleRpc,
     ToggleLock,
+    TogglePrivateMode,
+    SetManualStatus(Option<ManualStatus>),
     ReloadConfig,
     ApplyConfig(AppConfig),
     Shutdown,
@@ -39,6 +54,9 @@ pub struct EngineSnapshot {
     pub status: ConnectionStatus,
     pub rpc_enabled: bool,
     pub locked: bool,
+    pub private_mode: bool,
+    pub manual_mode: bool,
+    pub activity_type: PresenceActivityType,
     pub connected: bool,
     pub current_process: Option<String>,
     pub app_name: Option<String>,
@@ -62,6 +80,7 @@ pub struct EngineHandle {
 
 impl EngineHandle {
     /// Sends a command to the engine actor.
+    #[allow(clippy::result_large_err)]
     pub fn send(
         &self,
         cmd: EngineCommand,
@@ -104,6 +123,7 @@ fn unix_now() -> i64 {
 struct TrackedApp {
     process_name: String,
     title: String,
+    matched_rule_idx: Option<usize>,
     start_unix: i64,
 }
 
@@ -123,6 +143,9 @@ pub struct PresenceEngine {
     rpc_enabled: bool,
     locked: bool,
     locked_target: Option<TrackedApp>,
+    private_mode: bool,
+    private_session_start_unix: Option<i64>,
+    manual_status: Option<(ManualStatus, i64)>,
     last_non_self: Option<TrackedApp>,
     current_app: Option<TrackedApp>,
     current_resolved: Option<ResolvedApp>,
@@ -130,6 +153,7 @@ pub struct PresenceEngine {
     last_rpc_push_unix: Option<i64>,
     cleared_for_idle: bool,
     logged_unconfigured: bool,
+    logged_idle_timeout: bool,
     next_reconnect_unix: Option<i64>,
     last_error: Option<String>,
     config_version: u64,
@@ -166,7 +190,11 @@ impl PresenceEngine {
         shared_snapshot: Arc<RwLock<EngineSnapshot>>,
     ) -> Self {
         let config = config.normalized();
-        let catalog = MappingCatalog::new(&config.custom_mappings);
+        let catalog = MappingCatalog::with_title_rules_and_builtins(
+            &config.custom_mappings,
+            &config.title_rules,
+            config.use_builtin_title_rules,
+        );
         let initial = EngineSnapshot {
             rpc_enabled: true,
             ..EngineSnapshot::default()
@@ -187,6 +215,9 @@ impl PresenceEngine {
             rpc_enabled: true,
             locked: false,
             locked_target: None,
+            private_mode: false,
+            private_session_start_unix: None,
+            manual_status: None,
             last_non_self: None,
             current_app: None,
             current_resolved: None,
@@ -194,6 +225,7 @@ impl PresenceEngine {
             last_rpc_push_unix: None,
             cleared_for_idle: false,
             logged_unconfigured: false,
+            logged_idle_timeout: false,
             next_reconnect_unix: None,
             last_error: None,
             config_version: 0,
@@ -217,8 +249,10 @@ impl PresenceEngine {
 
     /// Executes one poll/sync cycle at an explicit Unix timestamp (seconds).
     pub fn tick_at(&mut self, now_unix: i64) {
-        let active_target = self.resolve_active_target(now_unix);
-        self.update_display_state(active_target);
+        if !self.private_mode && self.manual_status.is_none() {
+            let active_target = self.resolve_active_target(now_unix);
+            self.update_display_state(active_target);
+        }
         self.sync_rpc(now_unix);
         self.publish_snapshot();
     }
@@ -251,18 +285,64 @@ impl PresenceEngine {
                 true
             }
             EngineCommand::ToggleLock => {
+                if self.private_mode {
+                    return true;
+                }
                 self.last_rpc_push_unix = None;
                 if self.locked {
                     self.locked = false;
                     self.locked_target = None;
+                    tracing::info!("unlocked presence");
                     self.tick_at(now_unix);
                 } else {
                     self.engage_lock(now_unix);
                     let target = self.locked_target.clone();
-                    if target.is_some() {
+                    if let Some(ref tracked) = target {
+                        tracing::info!(process = %tracked.process_name, "locked presence onto app");
                         self.update_display_state(target);
                         self.sync_rpc(now_unix);
                         self.publish_snapshot();
+                    }
+                }
+                true
+            }
+            EngineCommand::TogglePrivateMode => {
+                self.private_mode = !self.private_mode;
+                self.last_rpc_push_unix = None;
+                if self.private_mode {
+                    tracing::info!("Private Mode enabled");
+                    self.private_session_start_unix = Some(now_unix);
+                    self.current_app = None;
+                    self.current_resolved = None;
+                    self.last_non_self = None;
+                    self.sync_rpc(now_unix);
+                    self.publish_snapshot();
+                } else {
+                    tracing::info!("Private Mode disabled");
+                    self.private_session_start_unix = None;
+                    self.tick_at(now_unix);
+                }
+                true
+            }
+            EngineCommand::SetManualStatus(status_opt) => {
+                self.last_rpc_push_unix = None;
+                if let Some(status) = status_opt {
+                    tracing::info!(
+                        activity_type = ?status.activity_type,
+                        "Custom status enabled"
+                    );
+                    self.manual_status = Some((status, now_unix));
+                    if !self.private_mode {
+                        self.sync_rpc(now_unix);
+                    }
+                    self.publish_snapshot();
+                } else {
+                    tracing::info!("Custom status cleared");
+                    self.manual_status = None;
+                    if self.private_mode {
+                        self.publish_snapshot();
+                    } else {
+                        self.tick_at(now_unix);
                     }
                 }
                 true
@@ -271,6 +351,7 @@ impl PresenceEngine {
                 self.reload_seq = self.reload_seq.saturating_add(1);
                 match load_config(&self.config_path) {
                     Ok(new_cfg) => {
+                        tracing::info!("reloaded configuration from disk");
                         self.last_reload_error = None;
                         self.apply_config(new_cfg, now_unix);
                     }
@@ -328,11 +409,39 @@ impl PresenceEngine {
         let client_id_changed = self.config.client_id != new_cfg.client_id;
 
         self.config = new_cfg;
-        self.catalog = MappingCatalog::new(&self.config.custom_mappings);
+        self.catalog = MappingCatalog::with_title_rules_and_builtins(
+            &self.config.custom_mappings,
+            &self.config.title_rules,
+            self.config.use_builtin_title_rules,
+        );
         self.config_version = self.config_version.saturating_add(1);
         self.last_error = None;
         self.last_sent_payload = None;
         self.last_rpc_push_unix = None;
+
+        if self
+            .locked_target
+            .as_ref()
+            .is_some_and(|t| self.config.is_process_excluded(&t.process_name))
+        {
+            self.locked = false;
+            self.locked_target = None;
+        }
+        if self
+            .last_non_self
+            .as_ref()
+            .is_some_and(|t| self.config.is_process_excluded(&t.process_name))
+        {
+            self.last_non_self = None;
+        }
+        if self
+            .current_app
+            .as_ref()
+            .is_some_and(|t| self.config.is_process_excluded(&t.process_name))
+        {
+            self.current_app = None;
+            self.current_resolved = None;
+        }
 
         if client_id_changed {
             self.logged_unconfigured = false;
@@ -346,24 +455,38 @@ impl PresenceEngine {
     fn engage_lock(&mut self, now_unix: i64) {
         let self_pid = std::process::id();
         let target = match self.detector.active_window() {
-            Some(win) if win.pid != self_pid => {
+            Some(win)
+                if win.pid != self_pid && !self.config.is_process_excluded(&win.process_name) =>
+            {
+                let (_, next_rule_idx) = self
+                    .catalog
+                    .resolve_with_title(&win.process_name, &win.title);
+                let next_norm = normalize_lookup_key(&win.process_name);
                 let start_unix = self
                     .current_app
                     .as_ref()
-                    .filter(|cur| cur.process_name.eq_ignore_ascii_case(&win.process_name))
+                    .filter(|cur| {
+                        normalize_lookup_key(&cur.process_name) == next_norm
+                            && cur.matched_rule_idx == next_rule_idx
+                    })
                     .map(|cur| cur.start_unix)
                     .unwrap_or(now_unix);
                 let tracked = TrackedApp {
                     process_name: win.process_name,
                     title: win.title,
+                    matched_rule_idx: next_rule_idx,
                     start_unix,
                 };
                 self.last_non_self = Some(tracked.clone());
                 Some(tracked)
             }
             _ => {
-                // Lock-to-self guard: never lock onto ZenRPC itself; fall back to last work app.
-                self.last_non_self.clone()
+                // Lock-to-self & blacklist guard: never lock onto ZenRPC or an excluded app;
+                // fall back to the last tracked non-self, non-excluded work app.
+                self.last_non_self
+                    .as_ref()
+                    .filter(|t| !self.config.is_process_excluded(&t.process_name))
+                    .cloned()
             }
         };
 
@@ -375,34 +498,102 @@ impl PresenceEngine {
         }
     }
 
+    fn enter_idle_timeout(&mut self, idle: u64) -> Option<TrackedApp> {
+        if !self.logged_idle_timeout {
+            tracing::info!(
+                idle_secs = idle,
+                timeout_secs = self.config.idle_timeout_secs,
+                "entered idle state; cleared Discord presence"
+            );
+            self.logged_idle_timeout = true;
+        }
+        None
+    }
+
+    fn note_activity_if_resumed(&mut self, idle_hit: Option<u64>) {
+        if idle_hit.is_none() && self.logged_idle_timeout {
+            tracing::info!("resumed activity from idle state");
+            self.logged_idle_timeout = false;
+        }
+    }
+
     fn resolve_active_target(&mut self, now_unix: i64) -> Option<TrackedApp> {
         if self.locked {
             return self.locked_target.clone();
         }
 
+        let idle_hit = if self.config.idle_timeout_secs > 0 {
+            self.detector
+                .idle_secs()
+                .filter(|&idle| idle >= self.config.idle_timeout_secs)
+        } else {
+            None
+        };
+
         let self_pid = std::process::id();
-        match self.detector.active_window() {
-            Some(win) if win.pid == self_pid => {
+        match self.detector.poll_foreground() {
+            ForegroundWindow::Active(win) if win.pid == self_pid => {
+                if let Some(idle) = idle_hit {
+                    return self.enter_idle_timeout(idle);
+                }
+                self.note_activity_if_resumed(idle_hit);
                 // Keep showing the currently tracked non-ZenRPC app while ZenRPC is focused,
-                // without reviving a previously cleared idle app.
+                // without reviving a previously cleared idle or blacklisted app.
                 self.current_app.clone()
             }
-            Some(win) => {
+            ForegroundWindow::TransientShell => {
+                if let Some(idle) = idle_hit {
+                    return self.enter_idle_timeout(idle);
+                }
+                self.note_activity_if_resumed(idle_hit);
+                // Hold the currently tracked app during transient OS overlays (Alt+Tab,
+                // Start, Taskbar, Explorer) without reviving an already-cleared idle app.
+                self.current_app.clone()
+            }
+            ForegroundWindow::Active(win) if self.config.is_process_excluded(&win.process_name) => {
+                self.note_activity_if_resumed(idle_hit);
+                // Blacklisted process: clear presence immediately (independent of clear_on_idle)
+                // and never record it in `last_non_self`.
+                None
+            }
+            ForegroundWindow::Active(win) => {
+                let (resolved, next_rule_idx) = self
+                    .catalog
+                    .resolve_with_title(&win.process_name, &win.title);
+                if let Some(idle) = idle_hit
+                    && resolved.activity_type != PresenceActivityType::Watching
+                {
+                    return self.enter_idle_timeout(idle);
+                }
+                if idle_hit.is_none() && self.logged_idle_timeout {
+                    tracing::info!("resumed activity from idle state");
+                    self.logged_idle_timeout = false;
+                }
+
+                let next_norm = normalize_lookup_key(&win.process_name);
                 let start_unix = self
                     .current_app
                     .as_ref()
-                    .filter(|cur| cur.process_name.eq_ignore_ascii_case(&win.process_name))
+                    .filter(|cur| {
+                        normalize_lookup_key(&cur.process_name) == next_norm
+                            && cur.matched_rule_idx == next_rule_idx
+                    })
                     .map(|cur| cur.start_unix)
                     .unwrap_or(now_unix);
                 let tracked = TrackedApp {
                     process_name: win.process_name,
                     title: win.title,
+                    matched_rule_idx: next_rule_idx,
                     start_unix,
                 };
                 self.last_non_self = Some(tracked.clone());
                 Some(tracked)
             }
-            None => {
+            ForegroundWindow::None => {
+                if let Some(idle) = idle_hit {
+                    return self.enter_idle_timeout(idle);
+                }
+                self.note_activity_if_resumed(idle_hit);
                 if self.config.clear_on_idle {
                     None
                 } else {
@@ -415,7 +606,9 @@ impl PresenceEngine {
     fn update_display_state(&mut self, target: Option<TrackedApp>) {
         match target {
             Some(app) => {
-                let resolved = self.catalog.resolve(&app.process_name);
+                let (resolved, _) = self
+                    .catalog
+                    .resolve_with_title(&app.process_name, &app.title);
                 self.current_app = Some(app);
                 self.current_resolved = Some(resolved);
             }
@@ -546,11 +739,52 @@ impl PresenceEngine {
     }
 
     fn build_activity_payload(&self) -> Option<ActivityPayload> {
+        if self.private_mode {
+            let details = truncate_utf8(&self.config.private_status_text, DISCORD_MAX_FIELD_BYTES)
+                .to_string();
+            return Some(ActivityPayload {
+                details,
+                start_timestamp: self.private_session_start_unix.unwrap_or(0),
+                ..ActivityPayload::default()
+            });
+        }
+
+        if let Some((manual, start_unix)) = &self.manual_status {
+            let raw_details = if manual.detail.trim().is_empty() {
+                manual.name.as_str()
+            } else {
+                manual.detail.as_str()
+            };
+            let details = truncate_utf8(raw_details.trim(), DISCORD_MAX_FIELD_BYTES).to_string();
+            let state = manual
+                .state
+                .as_deref()
+                .and_then(|s| sanitize_discord_field(s, DISCORD_MAX_FIELD_BYTES))
+                .map(str::to_string);
+            let large_image = manual.icon_key.as_deref().and_then(sanitize_icon_key);
+            let large_text =
+                sanitize_discord_field(&manual.name, DISCORD_MAX_FIELD_BYTES).map(str::to_string);
+            let buttons = sanitize_presence_buttons(&manual.buttons);
+
+            return Some(ActivityPayload {
+                details,
+                state,
+                large_image,
+                large_text,
+                small_image: None,
+                small_text: None,
+                activity_type: manual.activity_type,
+                buttons,
+                start_timestamp: *start_unix,
+            });
+        }
+
         let app = self.current_app.as_ref()?;
         let resolved = self.current_resolved.as_ref()?;
 
         let details = truncate_utf8(&resolved.detail, DISCORD_MAX_FIELD_BYTES).to_string();
-        let state = if self.config.show_window_title {
+        let expose_title = self.config.show_window_title && !resolved.hide_title;
+        let state = if expose_title {
             sanitize_discord_field(&app.title, DISCORD_MAX_FIELD_BYTES).map(str::to_string)
         } else {
             None
@@ -563,6 +797,10 @@ impl PresenceEngine {
             state,
             large_image: resolved.icon.clone(),
             large_text,
+            small_image: resolved.small_image.clone(),
+            small_text: resolved.small_text.clone(),
+            activity_type: resolved.activity_type,
+            buttons: resolved.buttons.clone(),
             start_timestamp: app.start_unix,
         })
     }
@@ -578,10 +816,80 @@ impl PresenceEngine {
     }
 
     fn current_snapshot(&self) -> EngineSnapshot {
+        if self.private_mode {
+            return EngineSnapshot {
+                status: self.status,
+                rpc_enabled: self.rpc_enabled,
+                locked: self.locked,
+                private_mode: true,
+                manual_mode: self.manual_status.is_some(),
+                activity_type: PresenceActivityType::Playing,
+                connected: self.rpc.is_connected(),
+                current_process: None,
+                app_name: Some("Private Mode".to_string()),
+                detail: Some(self.config.private_status_text.clone()),
+                window_title: None,
+                icon_key: None,
+                is_custom_mapping: false,
+                session_start_unix: self.private_session_start_unix,
+                last_error: self.last_error.clone(),
+                config_version: self.config_version,
+                reload_seq: self.reload_seq,
+                last_reload_error: self.last_reload_error.clone(),
+            };
+        }
+
+        if let Some((manual, start_unix)) = &self.manual_status {
+            let app_name = if manual.name.trim().is_empty() {
+                "Custom Status".to_string()
+            } else {
+                manual.name.trim().to_string()
+            };
+            let detail = if manual.detail.trim().is_empty() {
+                app_name.clone()
+            } else {
+                manual.detail.trim().to_string()
+            };
+            let window_title = manual
+                .state
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let icon_key = manual.icon_key.as_deref().and_then(sanitize_icon_key);
+
+            return EngineSnapshot {
+                status: self.status,
+                rpc_enabled: self.rpc_enabled,
+                locked: self.locked,
+                private_mode: false,
+                manual_mode: true,
+                activity_type: manual.activity_type,
+                connected: self.rpc.is_connected(),
+                current_process: None,
+                app_name: Some(app_name),
+                detail: Some(detail),
+                window_title,
+                icon_key,
+                is_custom_mapping: false,
+                session_start_unix: Some(*start_unix),
+                last_error: self.last_error.clone(),
+                config_version: self.config_version,
+                reload_seq: self.reload_seq,
+                last_reload_error: self.last_reload_error.clone(),
+            };
+        }
+
+        let hide_title = self
+            .current_resolved
+            .as_ref()
+            .is_some_and(|res| res.hide_title);
+        let expose_title = self.config.show_window_title && !hide_title;
+
         let (current_process, window_title, session_start_unix) = match &self.current_app {
             Some(app) => (
                 Some(app.process_name.clone()),
-                if !self.config.show_window_title || app.title.trim().is_empty() {
+                if !expose_title || app.title.trim().is_empty() {
                     None
                 } else {
                     Some(app.title.clone())
@@ -591,20 +899,25 @@ impl PresenceEngine {
             None => (None, None, None),
         };
 
-        let (app_name, detail, icon_key, is_custom_mapping) = match &self.current_resolved {
-            Some(res) => (
-                Some(res.name.clone()),
-                Some(res.detail.clone()),
-                res.icon.clone(),
-                res.is_custom,
-            ),
-            None => (None, None, None, false),
-        };
+        let (app_name, detail, icon_key, is_custom_mapping, activity_type) =
+            match &self.current_resolved {
+                Some(res) => (
+                    Some(res.name.clone()),
+                    Some(res.detail.clone()),
+                    res.icon.clone(),
+                    res.is_custom,
+                    res.activity_type,
+                ),
+                None => (None, None, None, false, PresenceActivityType::Playing),
+            };
 
         EngineSnapshot {
             status: self.status,
             rpc_enabled: self.rpc_enabled,
             locked: self.locked,
+            private_mode: false,
+            manual_mode: false,
+            activity_type,
             connected: self.rpc.is_connected(),
             current_process,
             app_name,

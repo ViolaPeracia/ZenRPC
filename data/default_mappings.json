@@ -69,11 +69,6 @@
     "icon": "notepad",
     "detail": "Writing"
   },
-  "explorer.exe": {
-    "name": "File Explorer",
-    "icon": "explorer",
-    "detail": "Viewing files"
-  },
   "nautilus": {
     "name": "Files",
     "icon": "explorer",
@@ -97,12 +92,14 @@
   "vlc.exe": {
     "name": "VLC Media Player",
     "icon": "vlc",
-    "detail": "Watching video"
+    "detail": "Watching video",
+    "activity_type": "watching"
   },
   "vlc": {
     "name": "VLC Media Player",
     "icon": "vlc",
-    "detail": "Watching video"
+    "detail": "Watching video",
+    "activity_type": "watching"
   },
   "spotify.exe": {
     "name": "Spotify",
@@ -682,7 +679,8 @@
   "mpv": {
     "name": "mpv",
     "icon": "mpv",
-    "detail": "Watching video"
+    "detail": "Watching video",
+    "activity_type": "watching"
   },
   "audacity": {
     "name": "Audacity",
@@ -753,5 +751,105 @@
     "name": "System Monitor",
     "icon": "terminal",
     "detail": "Monitoring system"
+  },
+  "CalculatorApp.exe": {
+    "name": "Calculator",
+    "icon": "calculator",
+    "detail": "Calculating"
+  },
+  "gnome-calculator": {
+    "name": "Calculator",
+    "icon": "calculator",
+    "detail": "Calculating"
+  },
+  "kcalc": {
+    "name": "KCalc",
+    "icon": "calculator",
+    "detail": "Calculating"
+  },
+  "Postman.exe": {
+    "name": "Postman",
+    "icon": "postman",
+    "detail": "Testing APIs"
+  },
+  "postman": {
+    "name": "Postman",
+    "icon": "postman",
+    "detail": "Testing APIs"
+  },
+  "Docker Desktop.exe": {
+    "name": "Docker Desktop",
+    "icon": "docker",
+    "detail": "Managing containers"
+  },
+  "docker-desktop": {
+    "name": "Docker Desktop",
+    "icon": "docker",
+    "detail": "Managing containers"
+  },
+  "Resolve.exe": {
+    "name": "DaVinci Resolve",
+    "icon": "davinci",
+    "detail": "Editing video"
+  },
+  "resolve": {
+    "name": "DaVinci Resolve",
+    "icon": "davinci",
+    "detail": "Editing video"
+  },
+  "Adobe Premiere Pro.exe": {
+    "name": "Adobe Premiere Pro",
+    "icon": "premiere",
+    "detail": "Editing video"
+  },
+  "AfterFX.exe": {
+    "name": "Adobe After Effects",
+    "icon": "aftereffects",
+    "detail": "Compositing motion graphics"
+  },
+  "CapCut.exe": {
+    "name": "CapCut",
+    "icon": "capcut",
+    "detail": "Editing video"
+  },
+  "EpicGamesLauncher.exe": {
+    "name": "Epic Games Launcher",
+    "icon": "epicgames",
+    "detail": "Browsing library"
+  },
+  "RiotClientUx.exe": {
+    "name": "Riot Client",
+    "icon": "riot",
+    "detail": "In Riot Client"
+  },
+  "WhatsApp.exe": {
+    "name": "WhatsApp",
+    "icon": "whatsapp",
+    "detail": "Chatting"
+  },
+  "whatsapp": {
+    "name": "WhatsApp",
+    "icon": "whatsapp",
+    "detail": "Chatting"
+  },
+  "Zoom.exe": {
+    "name": "Zoom",
+    "icon": "zoom",
+    "detail": "In a meeting"
+  },
+  "zoom": {
+    "name": "Zoom",
+    "icon": "zoom",
+    "detail": "In a meeting"
+  },
+  "Antigravity.exe": {
+    "name": "Antigravity",
+    "icon": "antigravity",
+    "detail": "Coding with Antigravity"
+  },
+  "antigravity": {
+    "name": "Antigravity",
+    "icon": "antigravity",
+    "detail": "Coding with Antigravity"
   }
 }

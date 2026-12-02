@@ -5,15 +5,22 @@ use std::path::Path;
 use image::{ImageBuffer, Rgba};
 use tempfile::tempdir;
 
-use zenrpc::config::{AppConfig, AppMapping, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID};
-use zenrpc::gui::dashboard::{elapsed_secs_from_start, format_elapsed_duration};
+use zenrpc::config::{
+    AppConfig, AppMapping, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    PresenceActivityType, PresenceButton, TitleRule,
+};
+use zenrpc::gui::dashboard::{
+    elapsed_secs_from_start, format_elapsed_duration, validate_manual_status,
+};
 use zenrpc::gui::icons::{
     EMBEDDED_ICON_KEYS, IconSource, MAX_CUSTOM_ICON_BYTES, PNG_MAGIC, embedded_icon_bytes,
-    import_custom_icon_png, monogram_initials, resolve_icon_source, validate_png_dimensions,
+    export_embedded_art_assets, import_custom_icon_png, monogram_initials, resolve_icon_source,
+    validate_png_dimensions,
 };
 use zenrpc::gui::mappings::{
-    MappingFilter, apply_mapping_edit, build_mapping_rows, derive_icon_key_from_process,
-    filter_mapping_rows, paginate_slice,
+    MappingFilter, active_title_rules_count, apply_mapping_edit, apply_title_rule_edit,
+    build_mapping_rows, derive_icon_key_from_process, filter_mapping_rows, paginate_slice,
+    remove_title_rule, toggle_builtin_title_rules,
 };
 use zenrpc::gui::save_config_safely;
 use zenrpc::gui::settings::{AutostartBackend, SettingsForm, persist_settings_with_autostart};
@@ -28,16 +35,18 @@ fn create_valid_test_png(path: &Path) {
 }
 
 #[test]
-fn embedded_icons_cover_all_59_art_assets() {
+fn embedded_icons_cover_all_89_art_assets() {
     assert_eq!(
         EMBEDDED_ICON_KEYS.len(),
-        59,
-        "expected exactly 59 embedded built-in icons"
+        89,
+        "expected exactly 89 embedded built-in icons"
     );
 
     let assets_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("assets")
         .join("art_assets");
+    let sources_md = fs::read_to_string(assets_dir.join("SOURCES.md"))
+        .expect("assets/art_assets/SOURCES.md should be readable");
     let mut disk_keys = BTreeSet::new();
     for entry in fs::read_dir(&assets_dir).expect("assets/art_assets should be readable") {
         let path = entry.expect("dir entry").path();
@@ -63,6 +72,22 @@ fn embedded_icons_cover_all_59_art_assets() {
         assert!(
             bytes.starts_with(&PNG_MAGIC),
             "embedded asset '{key}' must have valid PNG magic bytes"
+        );
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .unwrap_or_else(|e| panic!("embedded asset '{key}' failed to decode as PNG: {e}"));
+        assert_eq!(
+            (img.width(), img.height()),
+            (512, 512),
+            "embedded asset '{key}.png' must be 512x512"
+        );
+        assert_eq!(
+            img.color(),
+            image::ColorType::Rgba8,
+            "embedded asset '{key}.png' must be RGBA8"
+        );
+        assert!(
+            sources_md.contains(&format!("| `{key}` |")),
+            "assets/art_assets/SOURCES.md is missing attribution row for '{key}'"
         );
     }
 }
@@ -213,6 +238,7 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
             name: "My VS Code".to_string(),
             icon: "vscode".to_string(),
             detail: "Hacking ZenRPC".to_string(),
+            ..AppMapping::default()
         },
     );
     user_mappings.insert(
@@ -221,6 +247,7 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
             name: "Custom Tool".to_string(),
             icon: "custom_tool".to_string(),
             detail: "Building widgets".to_string(),
+            ..AppMapping::default()
         },
     );
 
@@ -271,6 +298,7 @@ fn mappings_search_filter_and_pagination_behave_accurately() {
             name: "My Notes".to_string(),
             icon: "notepad".to_string(),
             detail: "Writing".to_string(),
+            ..AppMapping::default()
         },
     );
     let notepad_rows: Vec<_> = build_mapping_rows(&MappingCatalog::new(&notepad_override))
@@ -409,6 +437,11 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "Visual Studio Code",
         "vscode",
         "Editing code",
+        false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &base,
         &catalog,
     )
@@ -427,6 +460,11 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "VS Code Insiders",
         "vscode",
         "Shipping Rust",
+        false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &base,
         &catalog,
     )
@@ -440,12 +478,370 @@ fn mapping_edit_helpers_handle_mixed_case_exe_and_skip_redundant_default_copies(
         "VS Code Insiders",
         "vscode",
         "Shipping Rust",
+        false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
         &custom_cfg,
         &catalog,
     )
     .expect("renaming custom override should succeed");
     assert!(!renamed_cfg.custom_mappings.contains_key("Code.exe"));
     assert!(renamed_cfg.custom_mappings.contains_key("CodeInsiders.exe"));
+}
+
+#[test]
+fn mapping_hide_title_toggles_custom_override_and_reverts_cleanly() {
+    let catalog = MappingCatalog::new(&BTreeMap::new());
+    let base = AppConfig::default();
+
+    let (hidden_cfg, _, reverted_hidden) = apply_mapping_edit(
+        None,
+        "Code.exe",
+        "Visual Studio Code",
+        "vscode",
+        "Editing code",
+        true,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
+        &base,
+        &catalog,
+    )
+    .expect("hide_title=true on built-in must succeed");
+    assert!(!reverted_hidden);
+    assert!(hidden_cfg.custom_mappings["Code.exe"].hide_title);
+
+    let (reverted_cfg, _, reverted_back) = apply_mapping_edit(
+        Some("Code.exe"),
+        "Code.exe",
+        "Visual Studio Code",
+        "vscode",
+        "Editing code",
+        false,
+        PresenceActivityType::Playing,
+        "",
+        "",
+        &[],
+        &hidden_cfg,
+        &catalog,
+    )
+    .expect("unchecking hide_title reverts to built-in default");
+    assert!(reverted_back);
+    assert!(reverted_cfg.custom_mappings.is_empty());
+}
+
+#[test]
+fn settings_privacy_validation_and_blacklist_helpers_work_offline() {
+    let base = AppConfig::default();
+    let mut form = SettingsForm::from_config(&base);
+
+    assert!(form.add_excluded_process("1Password.EXE"));
+    assert!(!form.add_excluded_process("1password"));
+    assert!(!form.add_excluded_process("   "));
+    assert_eq!(form.exclude_processes, vec!["1password"]);
+    assert!(form.has_unsaved_changes(&base));
+
+    form.private_status_text = "x".to_string();
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.private_status_text = "x".repeat(129);
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.private_status_text = "đ".repeat(65); // 130 UTF-8 bytes
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.private_status_text = "  ".to_string();
+    let saved = form
+        .parse_and_validate(&base)
+        .expect("blank private status resets to default");
+    assert_eq!(saved.private_status_text, DEFAULT_PRIVATE_STATUS_TEXT);
+    assert_eq!(saved.exclude_processes, vec!["1password"]);
+
+    form.remove_excluded_process(0);
+    assert!(form.exclude_processes.is_empty());
+}
+
+#[test]
+fn settings_form_tracks_log_to_file_dirty_state_and_persists() {
+    let base = AppConfig::default();
+    let mut form = SettingsForm::from_config(&base);
+    assert!(!form.log_to_file);
+    assert!(!form.has_unsaved_changes(&base));
+
+    form.log_to_file = true;
+    assert!(form.has_unsaved_changes(&base));
+    let parsed = form.parse_and_validate(&base).expect("valid settings");
+    assert!(parsed.log_to_file);
+}
+
+#[test]
+fn settings_idle_timeout_validation_allows_zero_and_enforces_min_60() {
+    let base = AppConfig::default();
+    let mut form = SettingsForm::from_config(&base);
+    assert_eq!(form.idle_timeout_text, "0");
+
+    form.idle_timeout_text = "0".to_string();
+    assert_eq!(
+        form.parse_and_validate(&base)
+            .expect("0 disables idle timeout")
+            .idle_timeout_secs,
+        0
+    );
+
+    form.idle_timeout_text = "30".to_string();
+    assert!(form.parse_and_validate(&base).is_err());
+
+    form.idle_timeout_text = "60".to_string();
+    assert!(form.has_unsaved_changes(&base));
+    assert_eq!(
+        form.parse_and_validate(&base)
+            .expect("60s minimum must pass")
+            .idle_timeout_secs,
+        60
+    );
+
+    form.idle_timeout_text = (MAX_INTERVAL_SECS + 1).to_string();
+    assert!(form.parse_and_validate(&base).is_err());
+}
+
+#[test]
+fn apply_title_rule_edit_validates_required_fields_and_icon_key() {
+    let base = AppConfig::default();
+
+    assert!(
+        apply_title_rule_edit(
+            None, "   ", "youtube", "YouTube", "youtube", "Watching", false, &base
+        )
+        .is_err()
+    );
+    assert!(
+        apply_title_rule_edit(
+            None,
+            "chrome.exe",
+            "   ",
+            "YouTube",
+            "youtube",
+            "Watching",
+            false,
+            &base
+        )
+        .is_err()
+    );
+    assert!(
+        apply_title_rule_edit(
+            None,
+            "chrome.exe",
+            "youtube",
+            "YouTube",
+            "../bad",
+            "Watching",
+            false,
+            &base
+        )
+        .is_err()
+    );
+
+    let added = apply_title_rule_edit(
+        None,
+        "Chrome.exe",
+        "YouTube",
+        "YouTube",
+        "youtube",
+        "Watching video",
+        true,
+        &base,
+    )
+    .expect("valid title rule should succeed");
+    assert_eq!(
+        added.title_rules,
+        vec![TitleRule {
+            process: "chrome".to_string(),
+            title_contains: "YouTube".to_string(),
+            name: "YouTube".to_string(),
+            icon: "youtube".to_string(),
+            detail: "Watching video".to_string(),
+            hide_title: true,
+            ..TitleRule::default()
+        }]
+    );
+
+    let updated = apply_title_rule_edit(
+        Some(0),
+        "*",
+        "GitHub",
+        "GitHub",
+        "github",
+        "Reviewing PR",
+        false,
+        &added,
+    )
+    .expect("editing existing title rule should succeed");
+    assert_eq!(updated.title_rules.len(), 1);
+    assert_eq!(updated.title_rules[0].process, "*");
+    assert_eq!(updated.title_rules[0].title_contains, "GitHub");
+
+    // Editing an existing TitleRule preserves its rich presence fields.
+    let mut rich_cfg = updated.clone();
+    rich_cfg.title_rules[0].activity_type = PresenceActivityType::Watching;
+    rich_cfg.title_rules[0].small_image = "zen".to_string();
+    rich_cfg.title_rules[0].small_text = "Focus".to_string();
+    rich_cfg.title_rules[0].buttons = vec![PresenceButton {
+        label: "Repo".to_string(),
+        url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+    }];
+    let preserved = apply_title_rule_edit(
+        Some(0),
+        "*",
+        "GitHub",
+        "GitHub",
+        "github",
+        "Reviewing PRs",
+        false,
+        &rich_cfg,
+    )
+    .expect("editing rich title rule should preserve extra fields");
+    assert_eq!(
+        preserved.title_rules[0].activity_type,
+        PresenceActivityType::Watching
+    );
+    assert_eq!(preserved.title_rules[0].small_image, "zen");
+    assert_eq!(preserved.title_rules[0].small_text, "Focus");
+    assert_eq!(preserved.title_rules[0].buttons.len(), 1);
+
+    let removed = remove_title_rule(0, &preserved);
+    assert!(removed.title_rules.is_empty());
+}
+
+#[test]
+fn apply_mapping_edit_persists_rich_presence_fields_and_rejects_invalid_buttons() {
+    let catalog = MappingCatalog::new(&BTreeMap::new());
+    let base = AppConfig::default();
+
+    // Rejects non-https button URL cleanly.
+    let bad_url = apply_mapping_edit(
+        None,
+        "vlc.exe",
+        "VLC",
+        "vlc",
+        "Watching movie",
+        false,
+        PresenceActivityType::Watching,
+        "zen",
+        "Relaxing",
+        &[PresenceButton {
+            label: "Stream".to_string(),
+            url: "http://example.com".to_string(),
+        }],
+        &base,
+        &catalog,
+    );
+    assert!(bad_url.is_err());
+
+    // Rejects hostile small_image key cleanly.
+    let bad_small = apply_mapping_edit(
+        None,
+        "vlc.exe",
+        "VLC",
+        "vlc",
+        "Watching movie",
+        false,
+        PresenceActivityType::Watching,
+        "../evil",
+        "",
+        &[],
+        &base,
+        &catalog,
+    );
+    assert!(bad_small.is_err());
+
+    // Accepts valid Watching activity type, small icon, and validated HTTPS button.
+    let (rich_cfg, _, reverted) = apply_mapping_edit(
+        None,
+        "vlc.exe",
+        "VLC",
+        "vlc",
+        "Watching movie",
+        false,
+        PresenceActivityType::Watching,
+        "  zen  ",
+        "  Focus  ",
+        &[PresenceButton {
+            label: "  Docs  ".to_string(),
+            url: "  https://github.com/ViolaPeracia/ZenRPC ".to_string(),
+        }],
+        &base,
+        &catalog,
+    )
+    .expect("valid rich presence fields should succeed");
+    assert!(!reverted);
+    let saved = &rich_cfg.custom_mappings["vlc.exe"];
+    assert_eq!(saved.activity_type, PresenceActivityType::Watching);
+    assert_eq!(saved.small_image, "zen");
+    assert_eq!(saved.small_text, "Focus");
+    assert_eq!(
+        saved.buttons,
+        vec![PresenceButton {
+            label: "Docs".to_string(),
+            url: "https://github.com/ViolaPeracia/ZenRPC".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn validate_manual_status_trims_and_validates_inputs() {
+    assert!(
+        validate_manual_status("  ", "  ", "", "", PresenceActivityType::Playing, &[]).is_err(),
+        "empty title and detail must fail"
+    );
+    assert!(
+        validate_manual_status(
+            "Focus",
+            "Deep work",
+            "",
+            "../bad",
+            PresenceActivityType::Playing,
+            &[]
+        )
+        .is_err(),
+        "traversal icon key must fail"
+    );
+    assert!(
+        validate_manual_status(
+            "Focus",
+            "Deep work",
+            "",
+            "zen",
+            PresenceActivityType::Listening,
+            &[PresenceButton {
+                label: "Open".to_string(),
+                url: "javascript:alert(1)".to_string(),
+            }]
+        )
+        .is_err(),
+        "non-https button URL must fail"
+    );
+
+    let valid = validate_manual_status(
+        "  Study Session  ",
+        "  Reading Rustonomicon  ",
+        "  Chapter 3  ",
+        "  books  ",
+        PresenceActivityType::Watching,
+        &[PresenceButton {
+            label: "  Repo  ".to_string(),
+            url: " https://github.com/ViolaPeracia/ZenRPC ".to_string(),
+        }],
+    )
+    .expect("valid manual status must succeed");
+    assert_eq!(valid.name, "Study Session");
+    assert_eq!(valid.detail, "Reading Rustonomicon");
+    assert_eq!(valid.state.as_deref(), Some("Chapter 3"));
+    assert_eq!(valid.icon_key.as_deref(), Some("books"));
+    assert_eq!(valid.activity_type, PresenceActivityType::Watching);
+    assert_eq!(valid.buttons.len(), 1);
 }
 
 #[test]
@@ -475,6 +871,62 @@ fn theme_fonts_and_window_icon_initialize_offline() {
     assert_eq!(icon.width, 32);
     assert_eq!(icon.height, 32);
     assert_eq!(icon.rgba.len(), 32 * 32 * 4);
+}
+
+#[test]
+fn theme_fonts_layout_vietnamese_cjk_and_symbols_offline() {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    theme::apply_theme(&ctx);
+
+    let sample = "Zalo - Hưng | Snowpoint Lounge - 思い出の森 | 방구석 ♪ ★ 【Test】";
+    let mut regular_rect = egui::Rect::NOTHING;
+    let mut semibold_rect = egui::Rect::NOTHING;
+    #[cfg(windows)]
+    let mut missing_regular = Vec::new();
+    #[cfg(windows)]
+    let mut missing_semibold = Vec::new();
+
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        regular_rect = ui.label(sample).rect;
+        semibold_rect = ui
+            .label(egui::RichText::new(sample).font(theme::semibold_font(15.0)))
+            .rect;
+
+        #[cfg(windows)]
+        {
+            let check_chars = [
+                'ư', '思', 'い', '出', 'の', '森', '방', '구', '석', '♪', '★', '【', '】',
+            ];
+            ui.fonts_mut(|fonts| {
+                let regular_id = theme::regular_font(13.0);
+                let semibold_id = theme::semibold_font(15.0);
+                for ch in check_chars {
+                    if !fonts.has_glyph(&regular_id, ch) {
+                        missing_regular.push(ch);
+                    }
+                    if !fonts.has_glyph(&semibold_id, ch) {
+                        missing_semibold.push(ch);
+                    }
+                }
+            });
+        }
+    });
+    output.textures_delta.clear();
+
+    assert!(regular_rect.width() > 0.0 && regular_rect.height() > 0.0);
+    assert!(semibold_rect.width() > 0.0 && semibold_rect.height() > 0.0);
+    #[cfg(windows)]
+    {
+        assert!(
+            missing_regular.is_empty(),
+            "missing glyphs in regular font chain: {missing_regular:?}"
+        );
+        assert!(
+            missing_semibold.is_empty(),
+            "missing glyphs in semibold font chain: {missing_semibold:?}"
+        );
+    }
 }
 
 #[derive(Default)]
@@ -636,4 +1088,79 @@ fn settings_save_rolls_back_registry_on_config_error_and_blocks_corrupt_or_unrel
     assert!(exe_outcome.is_error);
     assert!(!exe_outcome.effective_autostart);
     assert!(exe_outcome.message.contains("autostart failed"));
+}
+
+#[test]
+fn export_embedded_art_assets_writes_all_valid_pngs() {
+    let dir = tempdir().expect("tempdir");
+    let export_dir = dir.path().join("discord_art_assets");
+    let count = export_embedded_art_assets(&export_dir).expect("export embedded assets");
+    assert_eq!(count, EMBEDDED_ICON_KEYS.len());
+
+    for key in ["youtube", "github", "vscode", "firefox", "calculator"] {
+        let png = export_dir.join(format!("{key}.png"));
+        assert!(png.is_file(), "missing exported {key}.png");
+        let bytes = fs::read(&png).expect("read exported png");
+        assert!(bytes.starts_with(&PNG_MAGIC));
+    }
+
+    // Re-exporting when files already match should succeed and return the same total count.
+    let second_count =
+        export_embedded_art_assets(&export_dir).expect("re-export unchanged embedded assets");
+    assert_eq!(second_count, EMBEDDED_ICON_KEYS.len());
+}
+
+#[test]
+fn use_builtin_title_rules_persists_and_is_preserved_by_settings_form() {
+    let dir = tempdir().expect("tempdir");
+    let cfg_path = dir.path().join("config.json");
+
+    let mut cfg = AppConfig::default();
+    assert!(cfg.use_builtin_title_rules);
+    let catalog = MappingCatalog::with_title_rules_and_builtins(
+        &cfg.custom_mappings,
+        &cfg.title_rules,
+        cfg.use_builtin_title_rules,
+    );
+    let builtin_count = catalog.builtin_title_rules().len();
+    assert!(builtin_count > 0);
+    assert_eq!(active_title_rules_count(&cfg, &catalog), builtin_count);
+
+    cfg = toggle_builtin_title_rules(false, &cfg);
+    assert!(!cfg.use_builtin_title_rules);
+    assert_eq!(active_title_rules_count(&cfg, &catalog), 0);
+
+    cfg = apply_title_rule_edit(
+        None,
+        "chrome.exe",
+        "Docs",
+        "Docs",
+        "googledocs",
+        "Reading docs",
+        false,
+        &cfg,
+    )
+    .expect("valid custom rule");
+    assert_eq!(active_title_rules_count(&cfg, &catalog), 1);
+
+    save_config_safely(&cfg, &cfg_path).expect("save config with use_builtin_title_rules=false");
+    let reloaded = zenrpc::config::load_config(&cfg_path).expect("reload saved config");
+    assert!(!reloaded.use_builtin_title_rules);
+    assert_eq!(reloaded.title_rules.len(), 1);
+
+    // Editing unrelated Settings fields must preserve use_builtin_title_rules=false (and true).
+    let mut form = SettingsForm::from_config(&reloaded);
+    form.update_interval_text = "30".to_string();
+    let from_settings = form
+        .parse_and_validate(&reloaded)
+        .expect("settings validation must preserve use_builtin_title_rules");
+    assert!(!from_settings.use_builtin_title_rules);
+    assert_eq!(from_settings.title_rules.len(), 1);
+
+    let re_enabled = toggle_builtin_title_rules(true, &from_settings);
+    assert!(re_enabled.use_builtin_title_rules);
+    assert_eq!(
+        active_title_rules_count(&re_enabled, &catalog),
+        builtin_count + 1
+    );
 }

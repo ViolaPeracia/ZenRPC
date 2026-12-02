@@ -9,12 +9,16 @@ use egui::{
 };
 
 use crate::config::{
-    AppConfig, MAX_INTERVAL_SECS, MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS,
-    PLACEHOLDER_CLIENT_ID, icons_dir_for_config, is_valid_discord_client_id,
+    AppConfig, DEFAULT_PRIVATE_STATUS_TEXT, MAX_INTERVAL_SECS, MIN_IDLE_TIMEOUT_SECS,
+    MIN_RECONNECT_DELAY_SECS, MIN_UPDATE_INTERVAL_SECS, PLACEHOLDER_CLIENT_ID,
+    icons_dir_for_config, is_valid_discord_client_id, logs_dir_for_config, normalize_process_list,
 };
 use crate::gui::dashboard::DISCORD_DEVELOPER_PORTAL_URL;
+use crate::gui::icons::export_embedded_art_assets;
 use crate::gui::{save_config_safely, theme, verify_config_not_corrupt};
+use crate::mappings::normalize_lookup_key;
 use crate::platform;
+use crate::rpc::{DISCORD_MAX_FIELD_BYTES, DISCORD_MIN_FIELD_CHARS};
 
 /// Treats the legacy Python placeholder (`YOUR_CLIENT_ID_HERE`) as an empty Client ID
 /// so migrated users can save other Settings without hitting validation errors.
@@ -184,8 +188,13 @@ pub struct SettingsForm {
     pub reconnect_delay_text: String,
     pub clear_on_idle: bool,
     pub show_window_title: bool,
+    pub idle_timeout_text: String,
+    pub private_status_text: String,
+    pub exclude_processes: Vec<String>,
+    pub exclude_input: String,
     pub minimize_to_tray: bool,
     pub start_on_login: bool,
+    pub log_to_file: bool,
     saved_autostart: bool,
     feedback: Option<(String, bool)>,
 }
@@ -205,23 +214,53 @@ impl SettingsForm {
             reconnect_delay_text: cfg.reconnect_delay.to_string(),
             clear_on_idle: cfg.clear_on_idle,
             show_window_title: cfg.show_window_title,
+            idle_timeout_text: cfg.idle_timeout_secs.to_string(),
+            private_status_text: cfg.private_status_text.clone(),
+            exclude_processes: normalize_process_list(&cfg.exclude_processes),
+            exclude_input: String::new(),
             minimize_to_tray: cfg.minimize_to_tray,
             start_on_login,
+            log_to_file: cfg.log_to_file,
             saved_autostart: start_on_login,
             feedback: None,
         }
     }
 
+    /// Normalizes `raw` and appends it to `exclude_processes` if non-empty and not already present.
+    pub fn add_excluded_process(&mut self, raw: &str) -> bool {
+        let key = normalize_lookup_key(raw);
+        if key.is_empty() || self.exclude_processes.iter().any(|entry| entry == &key) {
+            return false;
+        }
+        self.exclude_processes.push(key);
+        true
+    }
+
+    /// Removes the excluded process entry at `index` if present.
+    pub fn remove_excluded_process(&mut self, index: usize) {
+        if index < self.exclude_processes.len() {
+            self.exclude_processes.remove(index);
+        }
+    }
+
     /// Returns `true` when any editable field differs from `current_config` or saved autostart state.
     pub fn has_unsaved_changes(&self, current_config: &AppConfig) -> bool {
+        let form_private = normalized_private_status_preview(&self.private_status_text);
+        let cfg_private = normalized_private_status_preview(&current_config.private_status_text);
+
         normalize_client_id_input(&self.client_id)
             != normalize_client_id_input(&current_config.client_id)
             || self.update_interval_text.trim() != current_config.update_interval.to_string()
             || self.reconnect_delay_text.trim() != current_config.reconnect_delay.to_string()
             || self.clear_on_idle != current_config.clear_on_idle
             || self.show_window_title != current_config.show_window_title
+            || self.idle_timeout_text.trim() != current_config.idle_timeout_secs.to_string()
+            || form_private != cfg_private
+            || normalize_process_list(&self.exclude_processes)
+                != normalize_process_list(&current_config.exclude_processes)
             || self.minimize_to_tray != current_config.minimize_to_tray
             || self.start_on_login != self.saved_autostart
+            || self.log_to_file != current_config.log_to_file
     }
 
     /// Validates form fields and builds an updated [`AppConfig`], preserving values > 120s
@@ -267,6 +306,39 @@ impl SettingsForm {
             ));
         }
 
+        let idle_timeout_secs = self
+            .idle_timeout_text
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "Idle timeout must be a whole number of seconds.".to_string())?;
+        if idle_timeout_secs > 0 && idle_timeout_secs < MIN_IDLE_TIMEOUT_SECS {
+            return Err(format!(
+                "Idle timeout must be 0 (disabled) or at least {MIN_IDLE_TIMEOUT_SECS} seconds."
+            ));
+        }
+        if idle_timeout_secs > MAX_INTERVAL_SECS {
+            return Err(format!(
+                "Idle timeout must be at most {MAX_INTERVAL_SECS} seconds (24 hours)."
+            ));
+        }
+
+        let trimmed_private = self.private_status_text.trim();
+        let private_status_text = if trimmed_private.is_empty() {
+            DEFAULT_PRIVATE_STATUS_TEXT.to_string()
+        } else if trimmed_private.chars().count() < DISCORD_MIN_FIELD_CHARS {
+            return Err(format!(
+                "Private mode status must be at least {DISCORD_MIN_FIELD_CHARS} characters (or leave blank for default)."
+            ));
+        } else if trimmed_private.len() > DISCORD_MAX_FIELD_BYTES {
+            return Err(format!(
+                "Private mode status must be at most {DISCORD_MAX_FIELD_BYTES} bytes."
+            ));
+        } else {
+            trimmed_private.to_string()
+        };
+
+        let exclude_processes = normalize_process_list(&self.exclude_processes);
+
         Ok(AppConfig {
             client_id: trimmed_client_id.to_string(),
             update_interval,
@@ -275,7 +347,11 @@ impl SettingsForm {
             clear_on_idle: self.clear_on_idle,
             minimize_to_tray: self.minimize_to_tray,
             start_on_login: self.start_on_login,
-            custom_mappings: base.custom_mappings.clone(),
+            log_to_file: self.log_to_file,
+            idle_timeout_secs,
+            private_status_text,
+            exclude_processes,
+            ..base.clone()
         })
     }
 
@@ -287,6 +363,7 @@ impl SettingsForm {
         config_path: &Path,
         custom_config_override: Option<&Path>,
         startup_config_blocked: bool,
+        active_process: Option<&str>,
     ) -> Option<AppConfig> {
         let mut updated_config = None;
         let mut edited = false;
@@ -388,6 +465,45 @@ impl SettingsForm {
                         }
                     },
                 );
+                ui.add_space(theme::SPACE_MD);
+
+                setting_row(
+                    ui,
+                    "Discord art assets",
+                    Some("Export built-in 512×512 PNGs to upload in Discord Developer Portal."),
+                    |ui| {
+                        if theme::secondary_button(ui, "Export art assets").clicked() {
+                            let config_dir = config_path
+                                .parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .unwrap_or_else(|| Path::new("."));
+                            let export_dir = config_dir.join("discord_art_assets");
+                            match export_embedded_art_assets(&export_dir) {
+                                Ok(count) => {
+                                    if let Err(err) = platform::open_path_externally(&export_dir) {
+                                        self.feedback = Some((
+                                            format!(
+                                                "Exported {count} PNGs to discord_art_assets/, but could not open folder: {err}"
+                                            ),
+                                            true,
+                                        ));
+                                    } else {
+                                        self.feedback = Some((
+                                            format!(
+                                                "Exported {count} PNGs to discord_art_assets/."
+                                            ),
+                                            false,
+                                        ));
+                                    }
+                                }
+                                Err(err) => {
+                                    self.feedback =
+                                        Some((format!("Could not export art assets: {err}"), true));
+                                }
+                            }
+                        }
+                    },
+                );
 
                 ui.add_space(theme::SPACE_MD);
                 theme::hairline_divider(ui);
@@ -404,12 +520,143 @@ impl SettingsForm {
                 if toggle_row(ui, "Show active window title", &mut self.show_window_title) {
                     edited = true;
                 }
+                ui.add_space(theme::SPACE_SM);
+                setting_row(
+                    ui,
+                    "Idle timeout (seconds)",
+                    Some("Clear presence after inactivity (0 to disable, min 60s)."),
+                    |ui| {
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.idle_timeout_text)
+                                    .desired_width(112.0)
+                                    .min_size(Vec2::new(112.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    },
+                );
 
                 ui.add_space(theme::SPACE_MD);
                 theme::hairline_divider(ui);
                 ui.add_space(theme::SPACE_MD);
 
-                // Section 3: Window & startup
+                // Section 3: Privacy
+                section_heading(ui, "Privacy");
+                ui.add_space(theme::SPACE_SM);
+
+                setting_row(
+                    ui,
+                    "Private mode status",
+                    Some("Shown on Discord while Private mode is active (2–128 bytes)."),
+                    |ui| {
+                        if ui
+                            .add(
+                                TextEdit::singleline(&mut self.private_status_text)
+                                    .hint_text(DEFAULT_PRIVATE_STATUS_TEXT)
+                                    .desired_width(250.0)
+                                    .min_size(Vec2::new(250.0, theme::CONTROL_HEIGHT))
+                                    .align(Align2::LEFT_CENTER),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    },
+                );
+                ui.add_space(theme::SPACE_MD);
+
+                ui.label(
+                    RichText::new("Excluded processes")
+                        .font(theme::regular_font(13.0))
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(
+                        "Never broadcast Discord presence when these processes are focused.",
+                    )
+                    .font(theme::regular_font(11.5))
+                    .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(theme::SPACE_XS);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                    let buttons_w = 170.0;
+                    let input_w = (ui.available_width() - buttons_w).max(160.0);
+                    let input_resp = ui.add(
+                        TextEdit::singleline(&mut self.exclude_input)
+                            .hint_text("e.g. 1password.exe or keepassxc")
+                            .desired_width(input_w)
+                            .min_size(Vec2::new(input_w, theme::CONTROL_HEIGHT))
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    let enter_pressed =
+                        input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let can_add = !normalize_lookup_key(&self.exclude_input).is_empty();
+                    let add_clicked = ui
+                        .add_enabled_ui(can_add, |ui| theme::secondary_button(ui, "Add"))
+                        .inner
+                        .clicked();
+                    if (add_clicked || (enter_pressed && can_add))
+                        && let Some(raw) = Some(self.exclude_input.clone())
+                    {
+                        if self.add_excluded_process(&raw) {
+                            edited = true;
+                        }
+                        self.exclude_input.clear();
+                    }
+
+                    let active_proc = active_process.map(str::trim).filter(|p| !p.is_empty());
+                    if ui
+                        .add_enabled_ui(active_proc.is_some(), |ui| {
+                            theme::secondary_button(ui, "Add active")
+                        })
+                        .inner
+                        .clicked()
+                        && let Some(proc_name) = active_proc
+                        && self.add_excluded_process(proc_name)
+                    {
+                        edited = true;
+                    }
+                });
+
+                if !self.exclude_processes.is_empty() {
+                    ui.add_space(theme::SPACE_SM);
+                    let mut remove_idx: Option<usize> = None;
+                    for (idx, proc_name) in self.exclude_processes.iter().enumerate() {
+                        if idx > 0 {
+                            theme::hairline_divider(ui);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(proc_name)
+                                    .font(theme::regular_font(12.5))
+                                    .color(theme::TEXT_SECONDARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::quiet_link_button(ui, "Remove", theme::STATUS_RED)
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(idx) = remove_idx {
+                        self.remove_excluded_process(idx);
+                        edited = true;
+                    }
+                }
+
+                ui.add_space(theme::SPACE_MD);
+                theme::hairline_divider(ui);
+                ui.add_space(theme::SPACE_MD);
+
+                // Section 4: Window & startup
                 section_heading(ui, "Window & startup");
                 ui.add_space(theme::SPACE_SM);
 
@@ -420,6 +667,23 @@ impl SettingsForm {
                 if toggle_row(ui, "Start with Windows", &mut self.start_on_login) {
                     edited = true;
                 }
+                ui.add_space(theme::SPACE_SM);
+                setting_row(
+                    ui,
+                    "Write rotating log file",
+                    Some("Applies on next launch (max 1 MB, 2 backups)."),
+                    |ui| {
+                        if theme::toggle_switch(
+                            ui,
+                            "Write rotating log file",
+                            &mut self.log_to_file,
+                        )
+                        .changed()
+                        {
+                            edited = true;
+                        }
+                    },
+                );
                 ui.add_space(theme::SPACE_SM);
             });
 
@@ -454,6 +718,10 @@ impl SettingsForm {
                             self.client_id = saved.client_id.clone();
                             self.update_interval_text = saved.update_interval.to_string();
                             self.reconnect_delay_text = saved.reconnect_delay.to_string();
+                            self.idle_timeout_text = saved.idle_timeout_secs.to_string();
+                            self.private_status_text = saved.private_status_text.clone();
+                            self.exclude_processes = saved.exclude_processes.clone();
+                            self.log_to_file = saved.log_to_file;
                             updated_config = Some(saved);
                         }
                     }
@@ -472,35 +740,37 @@ impl SettingsForm {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_LG;
+                ui.spacing_mut().item_spacing.x = theme::SPACE_MD;
 
-                if theme::quiet_link_button(ui, "Open icons folder", theme::TEXT_SECONDARY)
-                    .clicked()
-                {
-                    let icons_dir = icons_dir_for_config(config_path);
-                    if let Err(err) = fs::create_dir_all(&icons_dir) {
-                        self.feedback =
-                            Some((format!("Could not create icons folder: {err}"), true));
-                    } else if let Err(err) = platform::open_path_externally(&icons_dir) {
-                        self.feedback = Some((format!("Could not open icons folder: {err}"), true));
-                    }
-                }
+                let logs_dir = logs_dir_for_config(config_path);
+                open_folder_link(
+                    ui,
+                    "Open logs folder",
+                    "logs folder",
+                    &logs_dir,
+                    &mut self.feedback,
+                );
 
-                if theme::quiet_link_button(ui, "Open config folder", theme::TEXT_SECONDARY)
-                    .clicked()
-                {
-                    let config_dir = config_path
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or_else(|| Path::new("."));
-                    if let Err(err) = fs::create_dir_all(config_dir) {
-                        self.feedback =
-                            Some((format!("Could not create config folder: {err}"), true));
-                    } else if let Err(err) = platform::open_path_externally(config_dir) {
-                        self.feedback =
-                            Some((format!("Could not open config folder: {err}"), true));
-                    }
-                }
+                let icons_dir = icons_dir_for_config(config_path);
+                open_folder_link(
+                    ui,
+                    "Open icons folder",
+                    "icons folder",
+                    &icons_dir,
+                    &mut self.feedback,
+                );
+
+                let config_dir = config_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                open_folder_link(
+                    ui,
+                    "Open config folder",
+                    "config folder",
+                    config_dir,
+                    &mut self.feedback,
+                );
             });
         });
 
@@ -522,6 +792,31 @@ impl SettingsForm {
         }
 
         updated_config
+    }
+}
+
+fn open_folder_link(
+    ui: &mut Ui,
+    label: &str,
+    folder_name: &str,
+    dir: &Path,
+    feedback: &mut Option<(String, bool)>,
+) {
+    if theme::quiet_link_button(ui, label, theme::TEXT_SECONDARY).clicked() {
+        if let Err(err) = fs::create_dir_all(dir) {
+            *feedback = Some((format!("Could not create {folder_name}: {err}"), true));
+        } else if let Err(err) = platform::open_path_externally(dir) {
+            *feedback = Some((format!("Could not open {folder_name}: {err}"), true));
+        }
+    }
+}
+
+fn normalized_private_status_preview(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        DEFAULT_PRIVATE_STATUS_TEXT
+    } else {
+        trimmed
     }
 }
 
