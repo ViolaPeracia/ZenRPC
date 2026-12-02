@@ -422,3 +422,52 @@ fn button_url_validation_accepts_https_and_rejects_unsafe_schemes() {
     assert!(!json.contains("small_image"));
     assert!(json.contains("buttons"));
 }
+
+#[test]
+fn use_builtin_title_rules_defaults_true_on_legacy_config_and_persists_false() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("legacy_config.json");
+    fs::write(
+        &path,
+        r#"{
+            "client_id": "123456789012345678",
+            "title_rules": [
+                {
+                    "process": " Browser ",
+                    "title_contains": " Custom Web ",
+                    "name": "Custom Web",
+                    "icon": "chrome",
+                    "detail": "Browsing"
+                },
+                {
+                    "process": " * ",
+                    "title_contains": "Global",
+                    "name": "Global",
+                    "icon": "chrome",
+                    "detail": "Working"
+                }
+            ]
+        }"#,
+    )
+    .expect("write legacy config");
+
+    let loaded = load_config(&path).expect("load legacy config");
+    assert!(
+        loaded.use_builtin_title_rules,
+        "legacy configs without use_builtin_title_rules must default to true"
+    );
+    assert_eq!(loaded.title_rules.len(), 2);
+    assert_eq!(loaded.title_rules[0].process, "browser");
+    assert_eq!(loaded.title_rules[0].title_contains, "Custom Web");
+    assert_eq!(loaded.title_rules[1].process, "*");
+
+    let mut disabled = loaded;
+    disabled.use_builtin_title_rules = false;
+    save_config_atomic(&disabled, &path).expect("save disabled config");
+
+    let reloaded = load_config(&path).expect("reload disabled config");
+    assert!(
+        !reloaded.use_builtin_title_rules,
+        "use_builtin_title_rules=false must persist across save/load"
+    );
+}

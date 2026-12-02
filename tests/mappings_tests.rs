@@ -3,8 +3,9 @@ use std::path::Path;
 
 use image::GenericImageView;
 use zenrpc::DEFAULT_MAPPINGS_JSON;
-use zenrpc::config::{AppMapping, TitleRule};
-use zenrpc::mappings::{MappingCatalog, ResolvedApp, sanitize_icon_key};
+use zenrpc::config::{AppMapping, PresenceActivityType, TitleRule};
+use zenrpc::gui::icons::EMBEDDED_ICON_KEYS;
+use zenrpc::mappings::{MappingCatalog, ResolvedApp, is_known_browser_process, sanitize_icon_key};
 
 #[test]
 fn embedded_catalog_parses_all_170_rules_and_all_71_pngs_are_512x512_rgba() {
@@ -302,4 +303,199 @@ fn title_rule_matches_case_insensitively_before_process_mapping() {
     assert_eq!(pr.detail, "Reviewing PR");
     assert!(pr.is_custom);
     assert!(pr.hide_title);
+}
+
+#[test]
+fn builtin_browser_title_rules_match_browsers_and_never_hijack_code_editors() {
+    for browser in [
+        "chrome",
+        "google-chrome",
+        "firefox",
+        "msedge",
+        "edge",
+        "brave",
+        "opera",
+        "vivaldi",
+        "arc",
+        "zen",
+        "chromium",
+        "tor",
+        "epiphany",
+        "Firefox.EXE",
+        "msedge.exe",
+    ] {
+        assert!(
+            is_known_browser_process(browser),
+            "expected '{browser}' to be recognized as a known browser"
+        );
+    }
+
+    for non_browser in ["code", "Code.exe", "notepad.exe", "spotify.exe", ""] {
+        assert!(
+            !is_known_browser_process(non_browser),
+            "expected '{non_browser}' NOT to be recognized as a browser"
+        );
+    }
+
+    let catalog = MappingCatalog::with_title_rules_and_builtins(&BTreeMap::new(), &[], true);
+    let builtins = catalog.builtin_title_rules();
+    assert_eq!(
+        builtins.len(),
+        24,
+        "expected 24 built-in browser title rules"
+    );
+    for rule in builtins {
+        assert!(
+            EMBEDDED_ICON_KEYS.contains(&rule.icon.as_str()),
+            "built-in title rule '{}' icon '{}' must exist in EMBEDDED_ICON_KEYS",
+            rule.name,
+            rule.icon
+        );
+    }
+
+    let (yt, yt_idx) =
+        catalog.resolve_with_title("firefox.exe", "Snowpoint Lounge - 思い出の森 - YouTube");
+    assert!(yt_idx.is_some());
+    assert_eq!(yt.name, "YouTube");
+    assert_eq!(yt.icon.as_deref(), Some("youtube"));
+    assert_eq!(yt.activity_type, PresenceActivityType::Watching);
+    assert!(!yt.hide_title);
+    assert!(!yt.is_custom);
+
+    let (gmail, gmail_idx) = catalog.resolve_with_title("chrome.exe", "Inbox (5) - Gmail");
+    assert!(gmail_idx.is_some());
+    assert_eq!(gmail.name, "Gmail");
+    assert_eq!(gmail.icon.as_deref(), Some("gmail"));
+    assert!(gmail.hide_title);
+    assert!(!gmail.is_custom);
+
+    // Privacy-sensitive built-in rules take precedence over public ones when a private tab
+    // mentions a public brand (e.g., a GitHub notification email inside Gmail).
+    let (gmail_gh, _) = catalog.resolve_with_title(
+        "msedge.exe",
+        "[GitHub] Security alert - user@gmail.com - Gmail",
+    );
+    assert_eq!(gmail_gh.name, "Gmail");
+    assert!(gmail_gh.hide_title);
+
+    // Listening activity type for SoundCloud / Spotify Web.
+    let (sc, _) = catalog.resolve_with_title("zen.exe", "Ambient Mix on SoundCloud");
+    assert_eq!(sc.name, "SoundCloud");
+    assert_eq!(sc.icon.as_deref(), Some("soundcloud"));
+    assert_eq!(sc.activity_type, PresenceActivityType::Listening);
+    assert!(!sc.hide_title);
+
+    // Non-browsers (like VS Code editing youtube_player.rs or github_api.rs) must NEVER be hijacked.
+    let (code_yt, code_yt_idx) = catalog.resolve_with_title(
+        "Code.exe",
+        "youtube_player.rs - YouTube - Visual Studio Code",
+    );
+    assert_eq!(code_yt_idx, None);
+    assert_eq!(code_yt.name, "Visual Studio Code");
+
+    let (code_gh, code_gh_idx) = catalog.resolve_with_title("Code.exe", "github_api.rs - ZenRPC");
+    assert_eq!(code_gh_idx, None);
+    assert_eq!(code_gh.name, "Visual Studio Code");
+}
+
+#[test]
+fn builtin_title_rule_inherits_browser_hide_title_from_custom_mappings() {
+    let mut user = BTreeMap::new();
+    user.insert(
+        "firefox.exe".to_string(),
+        AppMapping {
+            name: "Firefox".to_string(),
+            icon: "firefox".to_string(),
+            detail: "Browsing".to_string(),
+            hide_title: true,
+            ..AppMapping::default()
+        },
+    );
+    user.insert(
+        "chrome".to_string(),
+        AppMapping {
+            name: "Google Chrome".to_string(),
+            icon: "chrome".to_string(),
+            detail: "Browsing".to_string(),
+            hide_title: true,
+            ..AppMapping::default()
+        },
+    );
+
+    let catalog = MappingCatalog::with_title_rules_and_builtins(&user, &[], true);
+
+    let (ff_yt, ff_idx) = catalog.resolve_with_title("firefox.exe", "Lo-fi Beats - YouTube");
+    assert!(ff_idx.is_some());
+    assert_eq!(ff_yt.name, "YouTube");
+    assert!(
+        ff_yt.hide_title,
+        "built-in YouTube rule must inherit hide_title=true from user's firefox.exe override"
+    );
+
+    let (chrome_yt, chrome_idx) = catalog.resolve_with_title("CHROME.EXE", "Rust Conf - YouTube");
+    assert!(chrome_idx.is_some());
+    assert_eq!(chrome_yt.name, "YouTube");
+    assert!(
+        chrome_yt.hide_title,
+        "built-in YouTube rule must inherit hide_title=true via normalized browser lookup"
+    );
+
+    // Other browsers without a custom hide_title override remain unaffected.
+    let (edge_yt, _) = catalog.resolve_with_title("msedge.exe", "Rust Conf - YouTube");
+    assert_eq!(edge_yt.name, "YouTube");
+    assert!(!edge_yt.hide_title);
+}
+
+#[test]
+fn user_title_rule_overrides_builtin_and_disable_flag_turns_off_builtins() {
+    let mut user = BTreeMap::new();
+    user.insert(
+        "firefox.exe".to_string(),
+        AppMapping {
+            name: "Firefox".to_string(),
+            icon: "firefox".to_string(),
+            detail: "Browsing".to_string(),
+            hide_title: true,
+            ..AppMapping::default()
+        },
+    );
+
+    let user_rules = vec![TitleRule {
+        process: "firefox".to_string(),
+        title_contains: "YouTube".to_string(),
+        name: "My YouTube".to_string(),
+        icon: "youtube".to_string(),
+        detail: "Custom watching".to_string(),
+        hide_title: false,
+        activity_type: PresenceActivityType::Watching,
+        ..TitleRule::default()
+    }];
+
+    let catalog_enabled = MappingCatalog::with_title_rules_and_builtins(&user, &user_rules, true);
+    let (custom_yt, custom_idx) =
+        catalog_enabled.resolve_with_title("firefox.exe", "Music Video - YouTube");
+    assert_eq!(custom_idx, Some(0));
+    assert_eq!(custom_yt.name, "My YouTube");
+    assert_eq!(custom_yt.detail, "Custom watching");
+    assert!(custom_yt.is_custom);
+    assert!(
+        !custom_yt.hide_title,
+        "explicit user title rule controls its own hide_title"
+    );
+
+    // Unmatched user rule still hits built-in rules when enabled, with distinct index >= user_rules.len().
+    let (builtin_gh, builtin_idx) =
+        catalog_enabled.resolve_with_title("firefox.exe", "ZenRPC - GitHub");
+    assert!(builtin_idx.is_some_and(|i| i >= user_rules.len()));
+    assert_eq!(builtin_gh.name, "GitHub");
+    assert!(!builtin_gh.is_custom);
+    assert!(builtin_gh.hide_title);
+
+    // Disabling built-in title rules turns them off cleanly.
+    let catalog_disabled =
+        MappingCatalog::with_title_rules_and_builtins(&BTreeMap::new(), &[], false);
+    let (ff, ff_idx) = catalog_disabled.resolve_with_title("firefox.exe", "Music Video - YouTube");
+    assert_eq!(ff_idx, None);
+    assert_eq!(ff.name, "Firefox");
+    assert!(!ff.is_custom);
 }

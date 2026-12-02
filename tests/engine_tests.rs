@@ -1817,3 +1817,90 @@ fn idle_entry_and_resume_emit_deduplicated_privacy_safe_info_logs() {
         "client_id must never be logged; logs:\n{logs}"
     );
 }
+
+#[test]
+fn builtin_title_rules_reset_timer_across_web_apps_and_hide_sensitive_titles() {
+    let (rpc, rpc_state) = MockRpc::new();
+    let (detector, det_slot) = MockDetector::new(Some(ActiveWindow {
+        pid: 9501,
+        process_name: "firefox.exe".to_string(),
+        title: "Snowpoint Lounge - YouTube".to_string(),
+    }));
+
+    let cfg = configured_app("111111111111111111");
+    assert!(cfg.use_builtin_title_rules);
+
+    let mut engine = PresenceEngine::new(
+        cfg.clone(),
+        PathBuf::from("config.json"),
+        Box::new(detector),
+        Box::new(rpc),
+        None,
+    );
+
+    // 1. Built-in YouTube rule matches at t = 1000 (Watching, title visible).
+    engine.tick_at(1_000);
+    let snap1 = engine.snapshot();
+    assert_eq!(snap1.app_name.as_deref(), Some("YouTube"));
+    assert_eq!(snap1.icon_key.as_deref(), Some("youtube"));
+    assert_eq!(snap1.activity_type, PresenceActivityType::Watching);
+    assert_eq!(
+        snap1.window_title.as_deref(),
+        Some("Snowpoint Lounge - YouTube")
+    );
+    assert_eq!(snap1.session_start_unix, Some(1_000));
+    assert!(!snap1.is_custom_mapping);
+    {
+        let s = rpc_state.lock().expect("lock");
+        let last = s.activities.last().expect("youtube activity");
+        assert_eq!(last.activity_type, PresenceActivityType::Watching);
+        assert_eq!(last.state.as_deref(), Some("Snowpoint Lounge - YouTube"));
+        assert_eq!(last.start_timestamp, 1_000);
+    }
+
+    // 2. Switching to ChatGPT inside the same browser resets start_timestamp to 1020 and hides title.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 9501,
+        process_name: "firefox.exe".to_string(),
+        title: "Secret Prompt - ChatGPT".to_string(),
+    });
+    engine.tick_at(1_020);
+    let snap2 = engine.snapshot();
+    assert_eq!(snap2.app_name.as_deref(), Some("ChatGPT"));
+    assert_eq!(snap2.icon_key.as_deref(), Some("chatgpt"));
+    assert_eq!(snap2.activity_type, PresenceActivityType::Playing);
+    assert_eq!(snap2.window_title, None);
+    assert_eq!(snap2.session_start_unix, Some(1_020));
+    {
+        let s = rpc_state.lock().expect("lock");
+        let last = s.activities.last().expect("chatgpt activity");
+        assert_eq!(last.state, None);
+        assert_eq!(last.large_image.as_deref(), Some("chatgpt"));
+        assert_eq!(last.start_timestamp, 1_020);
+    }
+
+    // 3. Switching to GitHub inside the same browser resets start_timestamp to 1040.
+    *det_slot.lock().expect("lock") = Some(ActiveWindow {
+        pid: 9501,
+        process_name: "firefox.exe".to_string(),
+        title: "ViolaPeracia/ZenRPC - GitHub".to_string(),
+    });
+    engine.tick_at(1_040);
+    let snap3 = engine.snapshot();
+    assert_eq!(snap3.app_name.as_deref(), Some("GitHub"));
+    assert_eq!(snap3.icon_key.as_deref(), Some("github"));
+    assert_eq!(
+        snap3.window_title.as_deref(),
+        Some("ViolaPeracia/ZenRPC - GitHub")
+    );
+    assert_eq!(snap3.session_start_unix, Some(1_040));
+
+    // 4. Disabling built-in title rules via ApplyConfig falls back to Firefox immediately.
+    let mut disabled_cfg = cfg;
+    disabled_cfg.use_builtin_title_rules = false;
+    engine.handle_command_at(EngineCommand::ApplyConfig(disabled_cfg), 1_060);
+    let snap4 = engine.snapshot();
+    assert_eq!(snap4.app_name.as_deref(), Some("Firefox"));
+    assert_eq!(snap4.icon_key.as_deref(), Some("firefox"));
+    assert_eq!(snap4.activity_type, PresenceActivityType::Playing);
+}

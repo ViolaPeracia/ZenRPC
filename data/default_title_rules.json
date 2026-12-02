@@ -1,0 +1,200 @@
+[
+  {
+    "process": "browser",
+    "title_contains": "Gmail",
+    "name": "Gmail",
+    "icon": "gmail",
+    "detail": "Reading email",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Messenger",
+    "name": "Messenger",
+    "icon": "messenger",
+    "detail": "Chatting",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Facebook",
+    "name": "Facebook",
+    "icon": "facebook",
+    "detail": "Browsing feed",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "ChatGPT",
+    "name": "ChatGPT",
+    "icon": "chatgpt",
+    "detail": "Chatting with AI",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Claude",
+    "name": "Claude",
+    "icon": "claude",
+    "detail": "Chatting with AI",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Google Docs",
+    "name": "Google Docs",
+    "icon": "googledocs",
+    "detail": "Editing document",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Google Sheets",
+    "name": "Google Sheets",
+    "icon": "googledocs",
+    "detail": "Editing spreadsheet",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Google Slides",
+    "name": "Google Slides",
+    "icon": "googledocs",
+    "detail": "Editing presentation",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Notion",
+    "name": "Notion",
+    "icon": "notion",
+    "detail": "Taking notes",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "Discord",
+    "name": "Discord",
+    "icon": "discord",
+    "detail": "Chatting",
+    "hide_title": true
+  },
+  {
+    "process": "browser",
+    "title_contains": "- YouTube",
+    "name": "YouTube",
+    "icon": "youtube",
+    "detail": "Watching video",
+    "hide_title": false,
+    "activity_type": "watching"
+  },
+  {
+    "process": "browser",
+    "title_contains": "- Twitch",
+    "name": "Twitch",
+    "icon": "twitch",
+    "detail": "Watching stream",
+    "hide_title": false,
+    "activity_type": "watching"
+  },
+  {
+    "process": "browser",
+    "title_contains": "- Netflix",
+    "name": "Netflix",
+    "icon": "netflix",
+    "detail": "Watching show",
+    "hide_title": false,
+    "activity_type": "watching"
+  },
+  {
+    "process": "browser",
+    "title_contains": "Bilibili",
+    "name": "Bilibili",
+    "icon": "bilibili",
+    "detail": "Watching video",
+    "hide_title": false,
+    "activity_type": "watching"
+  },
+  {
+    "process": "browser",
+    "title_contains": "SoundCloud",
+    "name": "SoundCloud",
+    "icon": "soundcloud",
+    "detail": "Listening to music",
+    "hide_title": false,
+    "activity_type": "listening"
+  },
+  {
+    "process": "browser",
+    "title_contains": "Spotify",
+    "name": "Spotify",
+    "icon": "spotify",
+    "detail": "Listening to music",
+    "hide_title": false,
+    "activity_type": "listening"
+  },
+  {
+    "process": "browser",
+    "title_contains": "GitHub",
+    "name": "GitHub",
+    "icon": "github",
+    "detail": "Browsing repositories",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "Figma",
+    "name": "Figma",
+    "icon": "figma",
+    "detail": "Designing UI",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "Canva",
+    "name": "Canva",
+    "icon": "canva",
+    "detail": "Designing graphics",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "Stack Overflow",
+    "name": "Stack Overflow",
+    "icon": "stackoverflow",
+    "detail": "Reading Q&A",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "LeetCode",
+    "name": "LeetCode",
+    "icon": "leetcode",
+    "detail": "Solving problems",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "Reddit",
+    "name": "Reddit",
+    "icon": "reddit",
+    "detail": "Browsing threads",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "MyAnimeList",
+    "name": "MyAnimeList",
+    "icon": "mal",
+    "detail": "Browsing anime list",
+    "hide_title": false
+  },
+  {
+    "process": "browser",
+    "title_contains": "/ X",
+    "name": "X",
+    "icon": "x",
+    "detail": "Browsing posts",
+    "hide_title": false
+  }
+]

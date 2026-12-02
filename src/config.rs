@@ -135,6 +135,8 @@ pub struct AppConfig {
     pub private_status_text: String,
     #[serde(default, deserialize_with = "deserialize_exclude_processes")]
     pub exclude_processes: Vec<String>,
+    #[serde(default = "default_true")]
+    pub use_builtin_title_rules: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub title_rules: Vec<TitleRule>,
     #[serde(default, deserialize_with = "deserialize_custom_mappings")]
@@ -301,6 +303,7 @@ impl Default for AppConfig {
             idle_timeout_secs: 0,
             private_status_text: default_private_status_text(),
             exclude_processes: Vec::new(),
+            use_builtin_title_rules: true,
             title_rules: Vec::new(),
             custom_mappings: BTreeMap::new(),
         }
@@ -347,6 +350,8 @@ impl AppConfig {
                 let proc_trimmed = rule.process.trim();
                 rule.process = if proc_trimmed == "*" {
                     "*".to_string()
+                } else if proc_trimmed.eq_ignore_ascii_case("browser") {
+                    "browser".to_string()
                 } else {
                     normalize_lookup_key(proc_trimmed)
                 };

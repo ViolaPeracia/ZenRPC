@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
-use crate::DEFAULT_MAPPINGS_JSON;
 use crate::config::{
     AppMapping, PresenceActivityType, PresenceButton, TitleRule, sanitize_presence_buttons,
 };
 use crate::rpc::{DISCORD_MAX_FIELD_BYTES, sanitize_discord_field};
+use crate::{DEFAULT_MAPPINGS_JSON, DEFAULT_TITLE_RULES_JSON};
 
 static BUILTIN_DEFAULTS: OnceLock<BTreeMap<String, AppMapping>> = OnceLock::new();
+static BUILTIN_TITLE_RULES: OnceLock<Vec<TitleRule>> = OnceLock::new();
+static BUILTIN_NORMALIZED_TITLE_RULES: OnceLock<Vec<NormalizedTitleRule>> = OnceLock::new();
 
 /// Resolved application metadata for Discord Rich Presence and GUI preview.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -42,6 +44,7 @@ pub struct MappingCatalog {
     user_lower: HashMap<String, AppMapping>,
     user_norm: HashMap<String, AppMapping>,
     title_rules: Vec<NormalizedTitleRule>,
+    use_builtin_title_rules: bool,
 }
 
 fn load_builtin_defaults() -> &'static BTreeMap<String, AppMapping> {
@@ -52,6 +55,96 @@ fn load_builtin_defaults() -> &'static BTreeMap<String, AppMapping> {
             BTreeMap::new()
         }
     })
+}
+
+fn load_builtin_title_rules() -> &'static Vec<TitleRule> {
+    BUILTIN_TITLE_RULES.get_or_init(|| match serde_json::from_str(DEFAULT_TITLE_RULES_JSON) {
+        Ok(rules) => rules,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to parse embedded default_title_rules.json");
+            Vec::new()
+        }
+    })
+}
+
+fn load_builtin_normalized_title_rules() -> &'static Vec<NormalizedTitleRule> {
+    BUILTIN_NORMALIZED_TITLE_RULES.get_or_init(|| normalize_title_rules(load_builtin_title_rules()))
+}
+
+fn is_known_browser_key(norm: &str) -> bool {
+    matches!(
+        norm,
+        "chrome"
+            | "google-chrome"
+            | "firefox"
+            | "msedge"
+            | "edge"
+            | "brave"
+            | "opera"
+            | "opera_gx"
+            | "vivaldi"
+            | "arc"
+            | "zen"
+            | "zen-bin"
+            | "zen-browser"
+            | "chromium"
+            | "chromium-browser"
+            | "tor"
+            | "tor-browser"
+            | "epiphany"
+            | "epiphany-browser"
+    )
+}
+
+/// Returns `true` when `norm` represents a known desktop web browser targeted by `"browser"`
+/// title rules (accepting either already-normalized keys like `"firefox"` or executable names
+/// like `"Firefox.exe"`).
+pub fn is_known_browser_process(norm: &str) -> bool {
+    is_known_browser_key(&normalize_lookup_key(norm))
+}
+
+fn normalize_title_rules(title_rules: &[TitleRule]) -> Vec<NormalizedTitleRule> {
+    title_rules
+        .iter()
+        .filter_map(|rule| {
+            let proc_trimmed = rule.process.trim();
+            let process = if proc_trimmed == "*" {
+                "*".to_string()
+            } else if proc_trimmed.eq_ignore_ascii_case("browser") {
+                "browser".to_string()
+            } else {
+                normalize_lookup_key(proc_trimmed)
+            };
+            let title_contains_lower = rule.title_contains.trim().to_lowercase();
+            if process.is_empty() || title_contains_lower.is_empty() {
+                return None;
+            }
+            Some(NormalizedTitleRule {
+                process,
+                title_contains_lower,
+                mapping: AppMapping {
+                    name: rule.name.clone(),
+                    icon: rule.icon.clone(),
+                    detail: rule.detail.clone(),
+                    hide_title: rule.hide_title,
+                    activity_type: rule.activity_type,
+                    small_image: rule.small_image.clone(),
+                    small_text: rule.small_text.clone(),
+                    buttons: rule.buttons.clone(),
+                },
+            })
+        })
+        .collect()
+}
+
+fn rule_matches_process(rule_process: &str, norm: &str) -> bool {
+    if rule_process == "*" {
+        true
+    } else if rule_process == "browser" {
+        !norm.is_empty() && is_known_browser_key(norm)
+    } else {
+        !norm.is_empty() && rule_process == norm
+    }
 }
 
 fn has_exe_suffix(s: &str) -> bool {
@@ -122,10 +215,21 @@ impl MappingCatalog {
         Self::with_title_rules(user_mappings, &[])
     }
 
-    /// Builds a catalog merging embedded defaults, user process overrides, and title rules.
+    /// Builds a catalog merging embedded defaults, user process overrides, and user title rules
+    /// (without built-in browser title rules enabled).
     pub fn with_title_rules(
         user_mappings: &BTreeMap<String, AppMapping>,
         title_rules: &[TitleRule],
+    ) -> Self {
+        Self::with_title_rules_and_builtins(user_mappings, title_rules, false)
+    }
+
+    /// Builds a catalog merging embedded defaults, user process overrides, user title rules,
+    /// and optionally the embedded privacy-safe built-in browser title rules.
+    pub fn with_title_rules_and_builtins(
+        user_mappings: &BTreeMap<String, AppMapping>,
+        user_title_rules: &[TitleRule],
+        use_builtin_title_rules: bool,
     ) -> Self {
         let defaults = load_builtin_defaults().clone();
 
@@ -168,35 +272,7 @@ impl MappingCatalog {
             }
         }
 
-        let normalized_rules = title_rules
-            .iter()
-            .filter_map(|rule| {
-                let proc_trimmed = rule.process.trim();
-                let process = if proc_trimmed == "*" {
-                    "*".to_string()
-                } else {
-                    normalize_lookup_key(proc_trimmed)
-                };
-                let title_contains_lower = rule.title_contains.trim().to_lowercase();
-                if process.is_empty() || title_contains_lower.is_empty() {
-                    return None;
-                }
-                Some(NormalizedTitleRule {
-                    process,
-                    title_contains_lower,
-                    mapping: AppMapping {
-                        name: rule.name.clone(),
-                        icon: rule.icon.clone(),
-                        detail: rule.detail.clone(),
-                        hide_title: rule.hide_title,
-                        activity_type: rule.activity_type,
-                        small_image: rule.small_image.clone(),
-                        small_text: rule.small_text.clone(),
-                        buttons: rule.buttons.clone(),
-                    },
-                })
-            })
-            .collect();
+        let normalized_rules = normalize_title_rules(user_title_rules);
 
         Self {
             defaults,
@@ -206,21 +282,47 @@ impl MappingCatalog {
             user_lower,
             user_norm,
             title_rules: normalized_rules,
+            use_builtin_title_rules,
         }
     }
 
-    /// Resolves `(proc_name, title)`, checking user `title_rules` first and falling back to
-    /// [`MappingCatalog::resolve`]. Returns the resolved metadata and the matched rule index.
+    /// Resolves `(proc_name, title)`, checking user `title_rules` first, then built-in browser
+    /// title rules (when enabled, inheriting any user per-browser `hide_title: true`), and
+    /// finally falling back to [`MappingCatalog::resolve`]. Returns the resolved metadata and
+    /// the matched rule index.
     pub fn resolve_with_title(&self, proc_name: &str, title: &str) -> (ResolvedApp, Option<usize>) {
-        if !self.title_rules.is_empty() {
+        if !self.title_rules.is_empty() || self.use_builtin_title_rules {
             let norm = normalize_lookup_key(proc_name);
             let title_lower = title.to_lowercase();
             let clean = clean_process_name(proc_name);
+
             for (idx, rule) in self.title_rules.iter().enumerate() {
-                let proc_matches =
-                    rule.process == "*" || (!norm.is_empty() && rule.process == norm);
-                if proc_matches && title_lower.contains(&rule.title_contains_lower) {
+                if rule_matches_process(&rule.process, &norm)
+                    && title_lower.contains(&rule.title_contains_lower)
+                {
                     return (build_resolved(&rule.mapping, &clean, true), Some(idx));
+                }
+            }
+
+            if self.use_builtin_title_rules {
+                let builtin_rules = load_builtin_normalized_title_rules();
+                let user_len = self.title_rules.len();
+                for (j, rule) in builtin_rules.iter().enumerate() {
+                    if rule_matches_process(&rule.process, &norm)
+                        && title_lower.contains(&rule.title_contains_lower)
+                    {
+                        let mut resolved = build_resolved(&rule.mapping, &clean, false);
+                        if !resolved.hide_title && !norm.is_empty() {
+                            let lower = proc_name.trim().to_ascii_lowercase();
+                            let browser_hides_title = self
+                                .user_lower
+                                .get(&lower)
+                                .or_else(|| self.user_norm.get(&norm))
+                                .is_some_and(|m| m.hide_title);
+                            resolved.hide_title |= browser_hides_title;
+                        }
+                        return (resolved, Some(user_len + j));
+                    }
                 }
             }
         }
@@ -291,6 +393,11 @@ impl MappingCatalog {
     /// Returns the embedded built-in application mapping catalog.
     pub fn builtin_defaults(&self) -> &BTreeMap<String, AppMapping> {
         &self.defaults
+    }
+
+    /// Returns the embedded privacy-safe built-in browser title rules.
+    pub fn builtin_title_rules(&self) -> &[TitleRule] {
+        load_builtin_title_rules().as_slice()
     }
 
     /// Returns `true` when `(key, mapping)` matches a built-in default entry verbatim.

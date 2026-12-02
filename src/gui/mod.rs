@@ -199,7 +199,11 @@ impl ZenRpcApp {
         repaint_slot: RepaintSlot,
     ) -> Self {
         let icons_dir = icons_dir_for_config(&config_path);
-        let catalog = MappingCatalog::new(&initial_config.custom_mappings);
+        let catalog = MappingCatalog::with_title_rules_and_builtins(
+            &initial_config.custom_mappings,
+            &initial_config.title_rules,
+            initial_config.use_builtin_title_rules,
+        );
         let autostart_enabled = crate::platform::is_autostart_enabled();
         let settings_form =
             SettingsForm::from_config_with_autostart(&initial_config, autostart_enabled);
@@ -254,7 +258,11 @@ impl ZenRpcApp {
     /// Applies an update initiated by the Mappings tab without wiping unsaved Settings edits
     /// or forcing a full icon texture wipe.
     fn apply_mappings_config(&mut self, next_cfg: AppConfig) {
-        self.catalog = MappingCatalog::new(&next_cfg.custom_mappings);
+        self.catalog = MappingCatalog::with_title_rules_and_builtins(
+            &next_cfg.custom_mappings,
+            &next_cfg.title_rules,
+            next_cfg.use_builtin_title_rules,
+        );
         self.catalog_revision = self.catalog_revision.saturating_add(1);
         self.config = next_cfg.clone();
         self.pending_self_config_updates = self.pending_self_config_updates.saturating_add(1);
@@ -426,7 +434,11 @@ impl eframe::App for ZenRpcApp {
                 self.pending_self_config_updates = 0;
                 match load_config(&self.config_path) {
                     Ok(fresh) => {
-                        self.catalog = MappingCatalog::new(&fresh.custom_mappings);
+                        self.catalog = MappingCatalog::with_title_rules_and_builtins(
+                            &fresh.custom_mappings,
+                            &fresh.title_rules,
+                            fresh.use_builtin_title_rules,
+                        );
                         self.catalog_revision = self.catalog_revision.saturating_add(1);
                         self.settings_form = SettingsForm::from_config_with_autostart(
                             &fresh,

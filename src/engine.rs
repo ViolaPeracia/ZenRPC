@@ -190,8 +190,11 @@ impl PresenceEngine {
         shared_snapshot: Arc<RwLock<EngineSnapshot>>,
     ) -> Self {
         let config = config.normalized();
-        let catalog =
-            MappingCatalog::with_title_rules(&config.custom_mappings, &config.title_rules);
+        let catalog = MappingCatalog::with_title_rules_and_builtins(
+            &config.custom_mappings,
+            &config.title_rules,
+            config.use_builtin_title_rules,
+        );
         let initial = EngineSnapshot {
             rpc_enabled: true,
             ..EngineSnapshot::default()
@@ -406,9 +409,10 @@ impl PresenceEngine {
         let client_id_changed = self.config.client_id != new_cfg.client_id;
 
         self.config = new_cfg;
-        self.catalog = MappingCatalog::with_title_rules(
+        self.catalog = MappingCatalog::with_title_rules_and_builtins(
             &self.config.custom_mappings,
             &self.config.title_rules,
+            self.config.use_builtin_title_rules,
         );
         self.config_version = self.config_version.saturating_add(1);
         self.last_error = None;
