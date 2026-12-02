@@ -153,6 +153,7 @@ pub struct PresenceEngine {
     last_rpc_push_unix: Option<i64>,
     cleared_for_idle: bool,
     logged_unconfigured: bool,
+    logged_idle_timeout: bool,
     next_reconnect_unix: Option<i64>,
     last_error: Option<String>,
     config_version: u64,
@@ -221,6 +222,7 @@ impl PresenceEngine {
             last_rpc_push_unix: None,
             cleared_for_idle: false,
             logged_unconfigured: false,
+            logged_idle_timeout: false,
             next_reconnect_unix: None,
             last_error: None,
             config_version: 0,
@@ -287,11 +289,13 @@ impl PresenceEngine {
                 if self.locked {
                     self.locked = false;
                     self.locked_target = None;
+                    tracing::info!("unlocked presence");
                     self.tick_at(now_unix);
                 } else {
                     self.engage_lock(now_unix);
                     let target = self.locked_target.clone();
-                    if target.is_some() {
+                    if let Some(ref tracked) = target {
+                        tracing::info!(process = %tracked.process_name, "locked presence onto app");
                         self.update_display_state(target);
                         self.sync_rpc(now_unix);
                         self.publish_snapshot();
@@ -303,6 +307,7 @@ impl PresenceEngine {
                 self.private_mode = !self.private_mode;
                 self.last_rpc_push_unix = None;
                 if self.private_mode {
+                    tracing::info!("Private Mode enabled");
                     self.private_session_start_unix = Some(now_unix);
                     self.current_app = None;
                     self.current_resolved = None;
@@ -310,6 +315,7 @@ impl PresenceEngine {
                     self.sync_rpc(now_unix);
                     self.publish_snapshot();
                 } else {
+                    tracing::info!("Private Mode disabled");
                     self.private_session_start_unix = None;
                     self.tick_at(now_unix);
                 }
@@ -318,12 +324,17 @@ impl PresenceEngine {
             EngineCommand::SetManualStatus(status_opt) => {
                 self.last_rpc_push_unix = None;
                 if let Some(status) = status_opt {
+                    tracing::info!(
+                        activity_type = ?status.activity_type,
+                        "Custom status enabled"
+                    );
                     self.manual_status = Some((status, now_unix));
                     if !self.private_mode {
                         self.sync_rpc(now_unix);
                     }
                     self.publish_snapshot();
                 } else {
+                    tracing::info!("Custom status cleared");
                     self.manual_status = None;
                     if self.private_mode {
                         self.publish_snapshot();
@@ -337,6 +348,7 @@ impl PresenceEngine {
                 self.reload_seq = self.reload_seq.saturating_add(1);
                 match load_config(&self.config_path) {
                     Ok(new_cfg) => {
+                        tracing::info!("reloaded configuration from disk");
                         self.last_reload_error = None;
                         self.apply_config(new_cfg, now_unix);
                     }
@@ -488,12 +500,23 @@ impl PresenceEngine {
         }
 
         if self.config.idle_timeout_secs > 0
-            && self
-                .detector
-                .idle_secs()
-                .is_some_and(|idle| idle >= self.config.idle_timeout_secs)
+            && let Some(idle) = self.detector.idle_secs()
+            && idle >= self.config.idle_timeout_secs
         {
+            if !self.logged_idle_timeout {
+                tracing::info!(
+                    idle_secs = idle,
+                    timeout_secs = self.config.idle_timeout_secs,
+                    "entered idle state; cleared Discord presence"
+                );
+                self.logged_idle_timeout = true;
+            }
             return None;
+        }
+
+        if self.logged_idle_timeout {
+            tracing::info!("resumed activity from idle state");
+            self.logged_idle_timeout = false;
         }
 
         let self_pid = std::process::id();

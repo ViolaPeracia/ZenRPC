@@ -200,7 +200,7 @@ pub fn show_custom_status_modal(
                             modal_label(ui, "Icon key (optional)");
                             ui.add(
                                 TextEdit::singleline(&mut form.icon_key)
-                                    .hint_text("e.g. vscode")
+                                    .hint_text("e.g. spotify")
                                     .desired_width(half_w)
                                     .min_size(Vec2::new(half_w, theme::CONTROL_HEIGHT))
                                     .align(Align2::LEFT_CENTER),
@@ -212,7 +212,7 @@ pub fn show_custom_status_modal(
                     modal_label(ui, "Activity detail");
                     ui.add(
                         TextEdit::singleline(&mut form.detail)
-                            .hint_text("e.g. Deep work on ZenRPC")
+                            .hint_text("e.g. Studying or working")
                             .desired_width(f32::INFINITY)
                             .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
                             .align(Align2::LEFT_CENTER),
@@ -222,7 +222,7 @@ pub fn show_custom_status_modal(
                     modal_label(ui, "Secondary line (optional)");
                     ui.add(
                         TextEdit::singleline(&mut form.state)
-                            .hint_text("e.g. Shipping v1.1")
+                            .hint_text("e.g. Taking a short break")
                             .desired_width(f32::INFINITY)
                             .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
                             .align(Align2::LEFT_CENTER),

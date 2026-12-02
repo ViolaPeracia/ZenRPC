@@ -1713,3 +1713,107 @@ fn private_mode_overrides_manual_status_and_restores_it_on_exit() {
     assert_eq!(restored.activity_type, PresenceActivityType::Watching);
     assert_eq!(restored.session_start_unix, Some(82_000));
 }
+
+#[test]
+fn idle_entry_and_resume_emit_deduplicated_privacy_safe_info_logs() {
+    #[derive(Clone)]
+    struct SharedLogWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedLogWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("log buffer lock")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let log_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer_buf = Arc::clone(&log_buf);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_ansi(false)
+        .with_writer(move || SharedLogWriter(Arc::clone(&writer_buf)))
+        .finish();
+
+    tracing::subscriber::with_default(subscriber, || {
+        let (rpc, _rpc_state) = MockRpc::new();
+        let (detector, _det_slot, idle_slot) = MockDetector::new_with_idle(
+            Some(ActiveWindow {
+                pid: 9401,
+                process_name: "Code.exe".to_string(),
+                title: "secret-repo-title.rs".to_string(),
+            }),
+            Some(0),
+        );
+
+        let mut cfg = configured_app("111111111111111111");
+        cfg.idle_timeout_secs = 60;
+
+        let mut engine = PresenceEngine::new(
+            cfg,
+            PathBuf::from("config.json"),
+            Box::new(detector),
+            Box::new(rpc),
+            None,
+        );
+
+        engine.tick_at(1_000);
+        assert_eq!(
+            engine.snapshot().current_process.as_deref(),
+            Some("Code.exe")
+        );
+
+        // Stay idle across multiple poll ticks -> must log idle entry only once.
+        for (offset, idle) in [(60, 60), (62, 62), (120, 120), (300, 300)] {
+            *idle_slot.lock().expect("lock") = Some(idle);
+            engine.tick_at(1_000 + offset);
+            assert_eq!(engine.snapshot().current_process, None);
+        }
+
+        // Resume activity across multiple ticks -> must log resume only once.
+        *idle_slot.lock().expect("lock") = Some(0);
+        engine.tick_at(1_310);
+        assert_eq!(
+            engine.snapshot().current_process.as_deref(),
+            Some("Code.exe")
+        );
+        assert_eq!(engine.snapshot().session_start_unix, Some(1_310));
+        engine.tick_at(1_312);
+
+        // Enter idle a second time and resume again -> logs once per transition.
+        *idle_slot.lock().expect("lock") = Some(65);
+        engine.tick_at(1_400);
+        engine.tick_at(1_402);
+        *idle_slot.lock().expect("lock") = Some(0);
+        engine.tick_at(1_410);
+        assert_eq!(engine.snapshot().session_start_unix, Some(1_410));
+    });
+
+    let logs =
+        String::from_utf8(log_buf.lock().expect("log buffer lock").clone()).expect("utf8 logs");
+    assert_eq!(
+        logs.matches("entered idle state; cleared Discord presence")
+            .count(),
+        2,
+        "idle entry must be logged once per idle episode; logs:\n{logs}"
+    );
+    assert_eq!(
+        logs.matches("resumed activity from idle state").count(),
+        2,
+        "idle resume must be logged once per resume episode; logs:\n{logs}"
+    );
+    assert!(
+        !logs.contains("secret-repo-title.rs"),
+        "raw window_title must never be logged; logs:\n{logs}"
+    );
+    assert!(
+        !logs.contains("111111111111111111"),
+        "client_id must never be logged; logs:\n{logs}"
+    );
+}
