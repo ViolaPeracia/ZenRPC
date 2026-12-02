@@ -52,7 +52,7 @@ Discord only renders Rich Presence images uploaded under your own Application ID
 
 ### 3. Run ZenRPC
 
-- Prebuilt release: download `zenrpc.exe` from [GitHub Releases](https://github.com/ViolaPeracia/ZenRPC/releases/latest) and double-click it. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
+- Prebuilt release: download `zenrpc-windows-x64.exe` from [GitHub Releases](https://github.com/ViolaPeracia/ZenRPC/releases/latest) and run it directly, or download `zenrpc-windows-x64.zip` and extract `zenrpc.exe`. On first launch, follow the 3-step setup card to open **Settings**, paste your Application ID, and click **Save changes**.
 - Build from source:
   ```powershell
   cargo build --release
